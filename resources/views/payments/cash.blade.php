@@ -45,6 +45,7 @@
                             <button type="button" data-quick="{{ $amount }}" class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium tabular-nums text-slate-700 hover:bg-slate-50">{{ number_format($amount, 0, ',', '.') }}</button>
                         @endforeach
                     </div>
+                    <p class="mt-3 text-xs text-slate-500">Khách đưa thiếu thì phần còn lại sẽ tạo mã QR.</p>
                 </x-card>
 
                 <div id="change-box" class="flex items-center justify-between rounded-xl bg-emerald-50 px-6 py-4 ring-1 ring-emerald-200">
@@ -89,15 +90,19 @@
                 display.textContent = format(tendered);
                 const change = tendered - remaining;
                 const isEnough = change >= 0;
+                // Khách đưa thiếu: phần còn lại chuyển sang QR (không phải lỗi).
+                const isSplit = tendered > 0 && ! isEnough;
 
-                changeLabel.textContent = isEnough ? 'Tiền thừa trả khách' : 'Khách đưa còn thiếu';
+                changeLabel.textContent = isEnough ? 'Tiền thừa trả khách' : 'Còn lại chuyển khoản QR';
                 changeAmount.textContent = format(Math.abs(change));
                 changeBox.className = isEnough
                     ? 'flex items-center justify-between rounded-xl bg-emerald-50 px-6 py-4 ring-1 ring-emerald-200'
-                    : 'flex items-center justify-between rounded-xl bg-red-50 px-6 py-4 ring-1 ring-red-200';
-                changeLabel.className = 'text-sm font-medium ' + (isEnough ? 'text-emerald-800' : 'text-red-800');
-                changeAmount.className = 'text-2xl font-bold tabular-nums ' + (isEnough ? 'text-emerald-800' : 'text-red-800');
-                confirmButton.disabled = ! isEnough;
+                    : 'flex items-center justify-between rounded-xl bg-sky-50 px-6 py-4 ring-1 ring-sky-200';
+                const tone = isEnough ? 'text-emerald-800' : 'text-sky-800';
+                changeLabel.className = 'text-sm font-medium ' + tone;
+                changeAmount.className = 'text-2xl font-bold tabular-nums ' + tone;
+                confirmButton.textContent = isSplit ? 'Thu tiền mặt & tạo QR phần còn lại' : 'Xác nhận đã nhận tiền';
+                confirmButton.disabled = tendered <= 0;
             }
 
             form.querySelectorAll('[data-quick]').forEach((button) => button.addEventListener('click', () => {

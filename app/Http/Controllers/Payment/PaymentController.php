@@ -89,6 +89,18 @@ class PaymentController extends Controller
         ]);
 
         $payment = $this->payments->payCash($order, (int) $validated['tendered_amount'], $request->user());
+        $remaining = $this->payments->summary($order)['remaining'];
+
+        // Khách đưa thiếu tiền mặt: tạo luôn mã QR cho phần còn lại.
+        if ($remaining > 0) {
+            $qrPayment = $this->payments->startQr($order, $this->transferNote($order));
+
+            return redirect()->route('payments.qr', $qrPayment)->with('success', sprintf(
+                'Đã thu %sđ tiền mặt. Còn %sđ khách chuyển khoản qua QR.',
+                number_format((int) $payment->amount, 0, ',', '.'),
+                number_format($remaining, 0, ',', '.'),
+            ));
+        }
 
         return redirect()->route('payments.show', $order)->with('success', sprintf(
             'Đã thanh toán %sđ bằng tiền mặt. Tiền thừa trả khách: %sđ.',
