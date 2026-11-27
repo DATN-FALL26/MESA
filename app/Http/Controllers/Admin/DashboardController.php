@@ -2,7 +2,12 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Enums\BranchStatus;
+use App\Helpers\ConstantHelper;
 use App\Http\Controllers\Controller;
+use App\Models\Branch;
+use App\Models\User;
+use App\Services\Auth\BranchAccessService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -10,6 +15,8 @@ use Illuminate\Support\Facades\Schema;
 
 class DashboardController extends Controller
 {
+    public function __construct(private BranchAccessService $branchAccess) {}
+
     private function applyValidOrderScope($query, string $column = 'orders.status')
     {
         $table = str_contains($column, '.') ? explode('.', $column)[0] : 'orders';
@@ -85,91 +92,23 @@ class DashboardController extends Controller
         return null;
     }
 
-    private function resolveRealCogs(int $branchId, string $fromDate, string $toDate): float
-    {
-        $fromDt = $fromDate . ' 00:00:00';
-        $toDt = $toDate . ' 23:59:59';
-
-        if (Schema::hasTable('stock_movements')) {
-            $smQuery = DB::table('stock_movements');
-
-            if (Schema::hasColumn('stock_movements', 'created_at')) {
-                $smQuery->whereBetween('stock_movements.created_at', [$fromDt, $toDt]);
-            }
-
-            if (Schema::hasColumn('stock_movements', 'type')) {
-                $smQuery->whereIn('stock_movements.type', ['out', 'export', 'sale', 'order', 'xuat', 'xuat_kho']);
-            } elseif (Schema::hasColumn('stock_movements', 'movement_type')) {
-                $smQuery->whereIn('stock_movements.movement_type', ['out', 'export', 'sale', 'order', 'xuat', 'xuat_kho']);
-            }
-
-            if (Schema::hasColumn('stock_movements', 'branch_id')) {
-                $smQuery->where('stock_movements.branch_id', $branchId);
-            } elseif (Schema::hasColumn('stock_movements', 'warehouse_id') && Schema::hasTable('warehouses')) {
-                $smQuery->join('warehouses', 'stock_movements.warehouse_id', '=', 'warehouses.id');
-                if (Schema::hasColumn('warehouses', 'branch_id')) {
-                    $smQuery->where('warehouses.branch_id', $branchId);
-                }
-            }
-
-            $costCol = null;
-            foreach (['total_cost', 'cost_amount', 'amount', 'value'] as $col) {
-                if (Schema::hasColumn('stock_movements', $col)) {
-                    $costCol = 'stock_movements.' . $col;
-                    break;
-                }
-            }
-
-            if ($costCol) {
-                $val = (float) ($smQuery->sum($costCol) ?? 0);
-                if ($val > 0) {
-                    return $val;
-                }
-            }
-
-            $qtyCol = null;
-            foreach (['quantity', 'qty', 'change_quantity'] as $col) {
-                if (Schema::hasColumn('stock_movements', $col)) {
-                    $qtyCol = 'stock_movements.' . $col;
-                    break;
-                }
-            }
-
-            $unitCostCol = null;
-            if (Schema::hasColumn('stock_movements', 'unit_cost')) {
-                $unitCostCol = 'stock_movements.unit_cost';
-            } elseif (Schema::hasColumn('stock_movements', 'cost_price')) {
-                $unitCostCol = 'stock_movements.cost_price';
-            } elseif (Schema::hasTable('ingredients') && Schema::hasColumn('stock_movements', 'ingredient_id')) {
-                $smQuery->leftJoin('ingredients', 'stock_movements.ingredient_id', '=', 'ingredients.id');
-                foreach (['cost_price', 'unit_cost', 'price', 'cost'] as $col) {
-                    if (Schema::hasColumn('ingredients', $col)) {
-                        $unitCostCol = 'ingredients.' . $col;
-                        break;
-                    }
-                }
-            }
-
-            if ($qtyCol && $unitCostCol) {
-                $val = (float) ($smQuery->sum(DB::raw("ABS($qtyCol) * COALESCE($unitCostCol, 0)")) ?? 0);
-                if ($val > 0) {
-                    return $val;
-                }
-            }
-        }
-
-        return 0.0;
-    }
-
     public function index(Request $request)
     {
-        $branchId = $request->input('branch_id');
+        $user = $this->currentUser($request);
+        $branchId = $this->resolveBranchId($request, $user);
+        if ($branchId === false) {
+            return view('branches.select', [
+                'branches' => $this->selectableBranches($user),
+                'action' => route('admin.dashboard'),
+            ]);
+        }
+
         $filter = $request->input('filter', 'week');
         if (!in_array($filter, ['week', 'month', 'year'], true)) {
             $filter = 'week';
         }
 
-        $branches = collect();
+        $branches = $this->selectableBranches($user);
         $doanhThu = 0;
         $tongDon = 0;
         $soBatPhoDaBan = 0;
@@ -179,15 +118,6 @@ class DashboardController extends Controller
         $chartData = [];
         $donHangs = collect();
         $paymentStats = ['cash' => 0, 'transfer' => 0];
-
-        if (Schema::hasTable('branches')) {
-            $branches = DB::table('branches')->orderBy('id')->get();
-            if (!$branchId && $branches->isNotEmpty()) {
-                $firstBranch = $branches->first();
-                $branchId = is_object($firstBranch) ? ($firstBranch->id ?? 1) : ($firstBranch['id'] ?? 1);
-            }
-        }
-        $branchId = (int) ($branchId ?: 1);
 
         $hasBranchOnOrders = Schema::hasTable('orders') && Schema::hasColumn('orders', 'branch_id');
         $amountCol = $this->resolveOrderAmountColumn();
@@ -398,8 +328,12 @@ class DashboardController extends Controller
         ));
     }
 
-    public function orderDetail($id)
+    public function orderDetail(Request $request, $id)
     {
+        $user = $this->currentUser($request);
+        $branchId = $this->resolveBranchId($request, $user);
+        abort_if($branchId === false, 422, 'Vui lòng chọn chi nhánh trước khi xem đơn hàng.');
+
         if (!Schema::hasTable('orders')) {
             return response()->json(['message' => 'Không tìm thấy bảng orders'], 404);
         }
@@ -408,6 +342,14 @@ class DashboardController extends Controller
         if (!$order) {
             return response()->json(['message' => 'Không tìm thấy đơn hàng'], 404);
         }
+
+        abort_unless(isset($order->branch_id), 404);
+        $this->branchAccess->authorizeBranch(
+            $user,
+            (int) $order->branch_id,
+            [ConstantHelper::PERM_DASHBOARD_VIEW]
+        );
+        abort_unless((int) $order->branch_id === $branchId, 404);
 
         $branchName = null;
         if (Schema::hasTable('branches') && isset($order->branch_id)) {
@@ -489,18 +431,19 @@ class DashboardController extends Controller
 
     public function reports(Request $request)
     {
-        $branchId = (int) $request->input('branch_id', 1);
+        $user = $this->currentUser($request);
+        $branchId = $this->resolveBranchId($request, $user);
+        if ($branchId === false) {
+            return view('branches.select', [
+                'branches' => $this->selectableBranches($user),
+                'action' => route('admin.reports'),
+            ]);
+        }
+
         $fromDate = $request->input('from_date', Carbon::today()->subDays(7)->format('Y-m-d'));
         $toDate = $request->input('to_date', Carbon::today()->format('Y-m-d'));
 
-        $branches = collect();
-        if (Schema::hasTable('branches')) {
-            $branches = DB::table('branches')->orderBy('id')->get();
-            if (!$request->has('branch_id') && $branches->isNotEmpty()) {
-                $firstBranch = $branches->first();
-                $branchId = (int) (is_object($firstBranch) ? ($firstBranch->id ?? 1) : ($firstBranch['id'] ?? 1));
-            }
-        }
+        $branches = $this->selectableBranches($user);
 
         $tongDoanhThuKy = 0.0;
         $tongSoTo = 0;
@@ -539,6 +482,40 @@ class DashboardController extends Controller
             $tongSoTo = (int) ((clone $qi)->sum(DB::raw($qtyCol)) ?? 0);
         }
 
+        $tongGiaVonKy = 0.0;
+        $tongLoiNhuanKy = 0.0;
+        if (Schema::hasTable('order_items') && Schema::hasColumn('order_items', 'cogs_total')) {
+            $qCogs = DB::table('order_items');
+            if (Schema::hasTable('orders') && Schema::hasColumn('order_items', 'order_id')) {
+                $qCogs->join('orders', 'order_items.order_id', '=', 'orders.id')
+                    ->whereBetween('orders.created_at', [$fromDate . ' 00:00:00', $toDate . ' 23:59:59']);
+                $this->applyValidOrderScope($qCogs, 'orders.status');
+                if ($hasBranchOnOrders) {
+                    $qCogs->where('orders.branch_id', $branchId);
+                } else {
+                    $qCogs->whereRaw('1 = 0');
+                }
+            } else {
+                $qCogs->whereBetween('order_items.created_at', [$fromDate . ' 00:00:00', $toDate . ' 23:59:59']);
+                if (Schema::hasColumn('order_items', 'branch_id')) {
+                    $qCogs->where('order_items.branch_id', $branchId);
+                } else {
+                    $qCogs->whereRaw('1 = 0');
+                }
+            }
+            $tongGiaVonKy = (float) ((clone $qCogs)->sum('order_items.cogs_total') ?? 0);
+            if (Schema::hasColumn('order_items', 'gross_profit')) {
+                $tongLoiNhuanKy = (float) ((clone $qCogs)->sum('order_items.gross_profit') ?? 0);
+            }
+        }
+
+        if ($tongLoiNhuanKy == 0.0 && $tongDoanhThuKy > 0 && $tongGiaVonKy > 0) {
+            $tongLoiNhuanKy = max(0, $tongDoanhThuKy - $tongGiaVonKy);
+        }
+
+        $foodCostPercentage = $tongDoanhThuKy > 0 ? round(($tongGiaVonKy / $tongDoanhThuKy) * 100, 1) : 0;
+        $marginPercentage = $tongDoanhThuKy > 0 ? round(($tongLoiNhuanKy / $tongDoanhThuKy) * 100, 1) : 0;
+
         $topMonAn = collect();
         if (Schema::hasTable('order_items') && Schema::hasTable('menu_items')) {
             $qtyExpr = Schema::hasColumn('order_items', 'quantity') ? 'order_items.quantity' : '1';
@@ -565,7 +542,12 @@ class DashboardController extends Controller
                 $revExpr = '0';
             }
 
-            $selectRaw = 'SUM(' . $qtyExpr . ') as total_qty, ' . $revExpr . ' as total_revenue';
+            $hasCogs = Schema::hasColumn('order_items', 'cogs_total') && Schema::hasColumn('order_items', 'gross_profit');
+            $cogsSelect = $hasCogs
+                ? ', SUM(COALESCE(order_items.cogs_total, 0)) as total_cogs, SUM(COALESCE(order_items.gross_profit, 0)) as total_profit'
+                : ', 0 as total_cogs, 0 as total_profit';
+
+            $selectRaw = 'SUM(' . $qtyExpr . ') as total_qty, ' . $revExpr . ' as total_revenue' . $cogsSelect;
 
             $topQuery = DB::table('order_items')
                 ->join('menu_items', 'order_items.menu_item_id', '=', 'menu_items.id');
@@ -602,26 +584,70 @@ class DashboardController extends Controller
                         'dish' => (object) ['name' => $item->name],
                         'total_qty' => (int) $item->total_qty,
                         'total_revenue' => (float) ($item->total_revenue ?? 0),
+                        'total_cogs' => (float) ($item->total_cogs ?? 0),
+                        'total_profit' => (float) ($item->total_profit ?? 0),
                     ];
                 });
         }
 
-        $cogs = $this->resolveRealCogs($branchId, $fromDate, $toDate);
-        if ($cogs <= 0 && $tongDoanhThuKy > 0) {
-            $cogs = round($tongDoanhThuKy * 0.32, -3);
-        }
-
-        $loiNhuanGop = $tongDoanhThuKy - $cogs;
-        $bienLoiNhuan = $tongDoanhThuKy > 0 ? round(($loiNhuanGop / $tongDoanhThuKy) * 100, 1) : 0.0;
-        $tyLeFoodCost = $tongDoanhThuKy > 0 ? round(($cogs / $tongDoanhThuKy) * 100, 1) : 0.0;
-
         $ingredients = collect();
-        if (Schema::hasTable('ingredients')) {
-            $ingQuery = DB::table('ingredients');
-            if (Schema::hasColumn('ingredients', 'branch_id')) {
-                $ingQuery->where('branch_id', $branchId);
-            }
-            $ingredients = $ingQuery->get();
+        $alertSummary = [];
+        if (
+            Schema::hasTable(ConstantHelper::TABLE_INGREDIENTS)
+            && Schema::hasTable(ConstantHelper::TABLE_STOCK_LEVELS)
+            && Schema::hasTable(ConstantHelper::TABLE_STOCK_BATCHES)
+            && Schema::hasTable(ConstantHelper::TABLE_WAREHOUSES)
+        ) {
+            $alertService = app(\App\Services\Inventory\StockAlertService::class);
+            $stockPaginator = $alertService->getBranchStockOverview((int) $branchId, [
+                'search' => $request->query('search'),
+                'type' => $request->query('type'),
+                'status_filter' => $request->query('status_filter'),
+            ], 100);
+
+            $alertSummary = $alertService->getAlertSummary((int) $branchId);
+
+            $todayStr = Carbon::today()->toDateString();
+            $threeDaysStr = Carbon::today()->addDays(3)->toDateString();
+
+            $ingredients = collect($stockPaginator->items())->map(function ($item) use ($todayStr, $threeDaysStr) {
+                $currentQty = (float) $item->current_quantity;
+                $minStock = (float) $item->min_stock;
+                $expiry = $item->earliest_expiry;
+
+                if ($currentQty <= 0) {
+                    $status = 'Hết hàng';
+                    $statusClass = 'danger';
+                } elseif ($expiry !== null && $expiry < $todayStr) {
+                    $status = 'Đã hết hạn';
+                    $statusClass = 'danger';
+                } elseif ($expiry !== null && $expiry <= $threeDaysStr) {
+                    $status = 'Sắp hết hạn';
+                    $statusClass = 'warning';
+                } elseif ($currentQty <= $minStock) {
+                    $status = 'Sắp hết';
+                    $statusClass = 'warning';
+                } else {
+                    $status = 'Ổn định';
+                    $statusClass = 'success';
+                }
+
+                return (object) [
+                    'id' => $item->ingredient_id,
+                    'sku' => $item->sku,
+                    'name' => $item->name,
+                    'ingredient_type' => $item->ingredient_type,
+                    'unit' => $item->base_uom,
+                    'stock_quantity' => $currentQty,
+                    'min_stock' => $minStock,
+                    'avg_cost' => (float) $item->avg_cost,
+                    'total_value' => (float) $item->total_value,
+                    'expiry_date' => $expiry,
+                    'active_batches_count' => (int) $item->active_batches_count,
+                    'quality_status' => $status,
+                    'status_class' => $statusClass,
+                ];
+            });
         }
 
         return view('admin.reports', compact(
@@ -631,18 +657,21 @@ class DashboardController extends Controller
             'toDate',
             'tongDoanhThuKy',
             'tongSoTo',
-            'cogs',
-            'loiNhuanGop',
-            'bienLoiNhuan',
-            'tyLeFoodCost',
+            'tongGiaVonKy',
+            'tongLoiNhuanKy',
+            'foodCostPercentage',
+            'marginPercentage',
             'topMonAn',
-            'ingredients'
+            'ingredients',
+            'alertSummary'
         ));
     }
 
     public function exportExcel(Request $request)
     {
-        $branchId = $request->input('branch_id');
+        $branchId = $this->resolveBranchId($request, $this->currentUser($request));
+        abort_if($branchId === false, 422, 'Vui lòng chọn chi nhánh trước khi xuất báo cáo.');
+
         $fromDate = $request->input('from_date');
         $toDate = $request->input('to_date');
         $fileName = 'bao-cao-kinh-doanh-' . date('Y-m-d') . '.csv';
@@ -699,7 +728,9 @@ class DashboardController extends Controller
 
     public function getPaymentMethodStats(Request $request)
     {
-        $branchId = session('current_branch_id', $request->input('branch_id', 1));
+        $branchId = $this->resolveBranchId($request, $this->currentUser($request));
+        abort_if($branchId === false, 422, 'Vui lòng chọn chi nhánh trước khi xem thống kê.');
+
         $cashTotal = 0;
         $transferTotal = 0;
 
@@ -732,20 +763,121 @@ class DashboardController extends Controller
 
     public function getFoodStorageReport(Request $request)
     {
-        $branchId = session('current_branch_id', $request->input('branch_id', 1));
+        $branchId = $this->resolveBranchId($request, $this->currentUser($request));
+        abort_if($branchId === false, 422, 'Vui lòng chọn chi nhánh trước khi xem báo cáo.');
+
         $ingredients = collect();
 
-        if (Schema::hasTable('ingredients')) {
-            $query = DB::table('ingredients');
-            if ($branchId && Schema::hasColumn('ingredients', 'branch_id')) {
-                $query->where('branch_id', $branchId);
-            }
-            $ingredients = $query->select('name', 'stock_quantity', 'unit', 'quality_status')->get();
+        if (
+            Schema::hasTable(ConstantHelper::TABLE_INGREDIENTS)
+            && Schema::hasTable(ConstantHelper::TABLE_STOCK_LEVELS)
+            && Schema::hasTable(ConstantHelper::TABLE_STOCK_BATCHES)
+            && Schema::hasTable(ConstantHelper::TABLE_WAREHOUSES)
+        ) {
+            $alertService = app(\App\Services\Inventory\StockAlertService::class);
+            $stockPaginator = $alertService->getBranchStockOverview($branchId, [], 100);
+
+            $todayStr = Carbon::today()->toDateString();
+            $threeDaysStr = Carbon::today()->addDays(3)->toDateString();
+
+            $ingredients = collect($stockPaginator->items())->map(function ($item) use ($todayStr, $threeDaysStr) {
+                $currentQty = (float) $item->current_quantity;
+                $minStock = (float) $item->min_stock;
+                $expiry = $item->earliest_expiry;
+
+                if ($currentQty <= 0) {
+                    $status = 'Hết hàng';
+                } elseif ($expiry !== null && $expiry < $todayStr) {
+                    $status = 'Đã hết hạn';
+                } elseif ($expiry !== null && $expiry <= $threeDaysStr) {
+                    $status = 'Sắp hết hạn';
+                } elseif ($currentQty <= $minStock) {
+                    $status = 'Sắp hết';
+                } else {
+                    $status = 'Ổn định';
+                }
+
+                return [
+                    'id' => $item->ingredient_id,
+                    'sku' => $item->sku,
+                    'name' => $item->name,
+                    'stock_quantity' => $currentQty,
+                    'unit' => $item->base_uom,
+                    'min_stock' => $minStock,
+                    'expiry_date' => $expiry,
+                    'quality_status' => $status,
+                ];
+            });
         }
 
         return response()->json([
             'status' => 'success',
             'data' => $ingredients,
         ]);
+    }
+
+    private function currentUser(Request $request): User
+    {
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
+
+        return $user;
+    }
+
+    private function resolveBranchId(Request $request, User $user): int|false
+    {
+        $permissions = [ConstantHelper::PERM_DASHBOARD_VIEW];
+        $branchIds = $this->branchAccess->accessibleBranchIds($user, $permissions);
+
+        if (is_array($branchIds) && $branchIds === []) {
+            abort(403, 'Bạn chưa được cấp quyền xem chi nhánh nào.');
+        }
+
+        if ($request->filled('branch_id')) {
+            $branchId = $request->integer('branch_id');
+            $this->branchAccess->authorizeBranch($user, $branchId, $permissions);
+            $request->session()->put('branch_id', $branchId);
+
+            return $branchId;
+        }
+
+        $sessionBranchId = $request->session()->get('branch_id');
+        if (is_numeric($sessionBranchId)) {
+            $sessionBranchId = (int) $sessionBranchId;
+            if ($this->branchAccess->canAccessBranch($user, $sessionBranchId, $permissions)) {
+                return $sessionBranchId;
+            }
+
+            $request->session()->forget('branch_id');
+        }
+
+        if (is_array($branchIds) && count($branchIds) > 1) {
+            return false;
+        }
+
+        $branch = $this->selectableBranches($user)->first();
+        abort_if($branch === null, 403, 'Hiện không có chi nhánh đang hoạt động để truy cập.');
+
+        $branchId = (int) $branch->getKey();
+        $request->session()->put('branch_id', $branchId);
+
+        return $branchId;
+    }
+
+    /**
+     * @return \Illuminate\Database\Eloquent\Collection<int, Branch>
+     */
+    private function selectableBranches(User $user): \Illuminate\Database\Eloquent\Collection
+    {
+        $branchIds = $this->branchAccess->accessibleBranchIds(
+            $user,
+            [ConstantHelper::PERM_DASHBOARD_VIEW]
+        );
+
+        return Branch::query()
+            ->where('status', BranchStatus::ACTIVE)
+            ->when(is_array($branchIds), fn ($query) => $query->whereIn('id', $branchIds))
+            ->orderBy('name')
+            ->get();
     }
 }
