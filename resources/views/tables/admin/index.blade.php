@@ -9,10 +9,12 @@
         'reserved' => 'Đã đặt',
         'cleaning' => 'Cần dọn',
     ];
+    // Quán không nhận đặt bàn: không hiện "Đã đặt" ở thống kê, chú thích và bộ lọc
+    // (vẫn giữ nhãn ở trên để bàn cũ lỡ ở trạng thái này vẫn hiển thị được).
+    $filterStatusLabels = array_diff_key($statusLabels, ['reserved' => true]);
     $statusDefinitions = [
         ['key' => 'available', 'label' => 'Trống', 'icon' => 'M5.25 6.75h13.5M5.25 12h13.5M5.25 17.25h13.5'],
         ['key' => 'occupied', 'label' => 'Đang dùng', 'icon' => 'M15.75 6.75a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.5 20.25a7.5 7.5 0 0 1 15 0'],
-        ['key' => 'reserved', 'label' => 'Đã đặt', 'icon' => 'M8.25 6.75h7.5M8.25 10.5h7.5m-7.5 3.75h4.5M6.75 3.75h10.5A2.25 2.25 0 0 1 19.5 6v12a2.25 2.25 0 0 1-2.25 2.25H6.75A2.25 2.25 0 0 1 4.5 18V6a2.25 2.25 0 0 1 2.25-2.25Z'],
         ['key' => 'cleaning', 'label' => 'Cần dọn', 'icon' => 'M4.5 19.5h15m-13.5-3 7.5-12 7.5 12h-15Z'],
     ];
     $statusCounts = $allTables->countBy(fn ($table) => $tableStatusValue($table));
@@ -59,13 +61,12 @@
             </div>
         </section>
 
-        <section class="grid grid-cols-2 gap-3 xl:grid-cols-4" aria-label="Thống kê trạng thái bàn">
+        <section class="grid grid-cols-1 gap-3 sm:grid-cols-3" aria-label="Thống kê trạng thái bàn">
             @foreach ($statusDefinitions as $definition)
                 @php
                     $statStyles = [
                         'available' => ['icon' => 'bg-emerald-100 text-emerald-900', 'value' => 'text-emerald-900'],
                         'occupied' => ['icon' => 'bg-slate-200 text-slate-900', 'value' => 'text-slate-900'],
-                        'reserved' => ['icon' => 'bg-sky-100 text-sky-900', 'value' => 'text-sky-900'],
                         'cleaning' => ['icon' => 'bg-amber-100 text-amber-900', 'value' => 'text-amber-900'],
                     ];
                     $statStyle = $statStyles[$definition['key']];
@@ -108,7 +109,7 @@
                         </label>
                         <select data-status-filter aria-label="Lọc theo trạng thái" class="rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-medium text-slate-800 outline-none focus:border-emerald-600 focus:ring-4 focus:ring-emerald-600/10">
                             <option value="all">Mọi trạng thái</option>
-                            @foreach ($statusLabels as $key => $label)
+                            @foreach ($filterStatusLabels as $key => $label)
                                 <option value="{{ $key }}">{{ $label }}</option>
                             @endforeach
                         </select>
@@ -126,7 +127,6 @@
                         <div class="hidden items-center gap-3 text-[11px] text-slate-500 sm:flex">
                             <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-emerald-500"></span>Trống</span>
                             <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-slate-500"></span>Đang dùng</span>
-                            <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-sky-500"></span>Đã đặt</span>
                             <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-amber-500"></span>Cần dọn</span>
                         </div>
                     </div>
@@ -146,7 +146,7 @@
                                         'table' => $table,
                                         'selected' => $selectedTable?->id === $table->id,
                                         'openSession' => $openSessionsByTableId->get($table->id),
-                                        'transferHistory' => $tableTransferHistoryByTableId->get($table->id, collect()),
+                                        'sessionDetail' => $tableSessionDetails->get($table->id),
                                     ])
                                 @endforeach
                             </div>
@@ -194,24 +194,33 @@
                                     <span data-detail-status-label>{{ $statusLabels[$selectedTableStatus] ?? 'Chưa chọn' }}</span>
                                 </span>
                             </div>
-                            <div data-detail-session class="{{ $openSessionsByTableId->has($selectedTable?->id ?? 0) ? '' : 'hidden ' }}mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3">
+                            @php $selectedDetail = $tableSessionDetails->get($selectedTable?->id ?? 0); @endphp
+                            <div data-detail-session class="{{ $selectedDetail ? '' : 'hidden ' }}mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3">
                                 <p class="text-sm font-semibold text-emerald-950">Phiên #<span data-detail-session-id>{{ $openSessionsByTableId->get($selectedTable?->id ?? 0)?->id }}</span></p>
-                                <p class="mt-1 text-xs text-emerald-900"><span data-detail-guest-count>{{ $openSessionsByTableId->get($selectedTable?->id ?? 0)?->guest_count }}</span> khách · Nhân viên: <span data-detail-employee>{{ $openSessionsByTableId->get($selectedTable?->id ?? 0)?->openedByUser?->full_name ?? '—' }}</span></p>
-                                <p class="mt-2 text-xs text-emerald-800">Nhân viên phục vụ quản lý phiên dùng bữa.</p>
+                                <p class="mt-0.5 text-xs text-emerald-900">Mở lúc <span data-detail-opened-at>{{ $selectedDetail['opened_at'] ?? '—' }}</span></p>
                             </div>
-                            <div data-transfer-history class="mt-4 border-t border-slate-200 pt-3">
-                                <p class="text-xs font-semibold uppercase tracking-wide text-slate-800">Lịch sử chuyển bàn gần đây</p>
-                                <ul data-transfer-history-list class="mt-2 space-y-2">
-                                    @foreach ($tableTransferHistoryByTableId->get($selectedTable?->id, collect()) as $history)
-                                        <li class="rounded-lg bg-slate-50 px-2.5 py-2 text-xs text-slate-700">
-                                            <span class="font-semibold">{{ $history['from'] }} → {{ $history['to'] }}</span>
-                                            <span class="mt-1 block">{{ $history['actor'] }} · {{ $history['at'] }}</span>
-                                        </li>
-                                    @endforeach
-                                </ul>
-                                <p data-transfer-history-empty class="{{ $tableTransferHistoryByTableId->get($selectedTable?->id, collect())->isEmpty() ? '' : 'hidden ' }}mt-2 text-xs text-slate-500">Chưa có lịch sử chuyển bàn.</p>
+
+                            {{-- Món đã gọi + tiền của phiên đang mở --}}
+                            <div data-detail-order class="{{ $selectedDetail ? '' : 'hidden ' }}mt-4 border-t border-slate-200 pt-3">
+                                <p class="text-xs font-semibold uppercase tracking-wide text-slate-800">Món đã gọi</p>
+                                <ul data-detail-items class="mt-2 space-y-1.5 text-sm"></ul>
+                                <p data-detail-items-empty class="mt-2 text-xs text-slate-500">Chưa gọi món nào.</p>
+                                <dl class="mt-3 space-y-1 rounded-lg bg-slate-50 px-3 py-2.5 text-sm">
+                                    <div class="flex justify-between gap-3"><dt class="text-slate-500">Tổng tiền</dt><dd data-detail-total class="font-semibold text-slate-900">0đ</dd></div>
+                                    <div class="flex justify-between gap-3"><dt class="text-slate-500">Đã thanh toán</dt><dd data-detail-paid class="font-medium text-emerald-700">0đ</dd></div>
+                                    <div class="flex justify-between gap-3"><dt class="text-slate-500">Còn phải thu</dt><dd data-detail-remaining class="font-semibold text-red-600">0đ</dd></div>
+                                </dl>
                             </div>
-                            <div class="mt-5 divide-y divide-slate-200 border-t border-slate-200">
+
+                            <div class="mt-4 divide-y divide-slate-200 border-t border-slate-200">
+                                <div data-detail-row-merge class="{{ $selectedDetail ? '' : 'hidden ' }}flex items-center justify-between gap-3 py-3 text-sm">
+                                    <span class="text-slate-500">Ghép bàn</span>
+                                    <span data-detail-merge class="text-right font-medium text-slate-800">Không ghép</span>
+                                </div>
+                                <div data-detail-row-customer class="{{ $selectedDetail ? '' : 'hidden ' }}flex items-start justify-between gap-3 py-3 text-sm">
+                                    <span class="shrink-0 text-slate-500">Khách hàng</span>
+                                    <span data-detail-customer class="text-right font-medium text-slate-800">—</span>
+                                </div>
                                 <div class="flex items-center justify-between gap-3 py-3 text-sm">
                                     <span class="text-slate-500">Khu vực</span>
                                     <span data-detail-area class="text-right font-medium text-slate-800">{{ $selectedTable?->area?->name ?? '—' }}</span>
@@ -223,6 +232,10 @@
                                 <div class="flex items-center justify-between gap-3 py-3 text-sm">
                                     <span class="text-slate-500">Trạng thái</span>
                                     <span data-detail-status-text class="font-medium text-slate-800">{{ $statusLabels[$selectedTableStatus] ?? '—' }}</span>
+                                </div>
+                                <div data-detail-row-employee class="{{ $selectedDetail ? '' : 'hidden ' }}flex items-center justify-between gap-3 py-3 text-sm">
+                                    <span class="text-slate-500">Nhân viên phục vụ</span>
+                                    <span data-detail-employee class="text-right font-medium text-slate-800">{{ $selectedDetail['employee'] ?? '—' }}</span>
                                 </div>
                             </div>
                             <div class="mt-2 grid grid-cols-2 gap-2">
@@ -318,13 +331,15 @@
                 };
 
                 const updateCounts = () => {
-                    const counts = { available: 0, occupied: 0, reserved: 0, cleaning: 0 };
+                    const counts = { available: 0, occupied: 0, cleaning: 0 };
                     cards.forEach((card) => {
                         if (Object.hasOwn(counts, card.dataset.status)) counts[card.dataset.status]++;
                     });
                     Object.entries(counts).forEach(([status, count]) => {
-                        manager.querySelector(`[data-status-count="${status}"]`).textContent = count;
-                        manager.querySelector(`[data-status-summary="${status}"]`).textContent = count;
+                        const countEl = manager.querySelector(`[data-status-count="${status}"]`);
+                        const summaryEl = manager.querySelector(`[data-status-summary="${status}"]`);
+                        if (countEl) countEl.textContent = count;
+                        if (summaryEl) summaryEl.textContent = count;
                     });
                 };
 
@@ -360,28 +375,49 @@
                     detail.querySelector('[data-detail-status-text]').textContent = statusLabels[card.dataset.status] || 'Không rõ';
                     const badge = detail.querySelector('[data-detail-status]');
                     badge.className = `inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold ${statusBadgeClasses(card.dataset.status).join(' ')}`;
+                    // Phiên đang mở: món, tiền, ghép bàn, khách, nhân viên. Phiên vừa đóng (sau "Làm mới") thì ẩn phần này.
                     const hasOpenSession = Boolean(card.dataset.sessionId);
-                    detail.querySelector('[data-detail-session]').classList.toggle('hidden', !hasOpenSession);
+                    const info = hasOpenSession ? JSON.parse(card.dataset.sessionDetail || 'null') : null;
+                    const money = (value) => `${Number(value || 0).toLocaleString('vi-VN')}đ`;
+                    ['[data-detail-session]', '[data-detail-order]', '[data-detail-row-merge]', '[data-detail-row-customer]', '[data-detail-row-employee]']
+                        .forEach((selector) => detail.querySelector(selector).classList.toggle('hidden', !hasOpenSession));
                     detail.querySelector('[data-detail-session-id]').textContent = card.dataset.sessionId;
-                    detail.querySelector('[data-detail-guest-count]').textContent = card.dataset.sessionGuestCount;
-                    detail.querySelector('[data-detail-employee]').textContent = card.dataset.sessionEmployee || '—';
-                    const transferHistory = JSON.parse(card.dataset.tableTransferHistory || '[]');
-                    const historyList = detail.querySelector('[data-transfer-history-list]');
-                    const historyEmpty = detail.querySelector('[data-transfer-history-empty]');
-                    historyList.replaceChildren();
-                    transferHistory.forEach((entry) => {
-                        const item = document.createElement('li');
-                        item.className = 'rounded-lg bg-white/80 px-2.5 py-2 text-xs text-slate-700';
-                        const tables = document.createElement('span');
-                        tables.className = 'font-semibold';
-                        tables.textContent = `${entry.from} → ${entry.to}`;
-                        const actorAndTime = document.createElement('span');
-                        actorAndTime.className = 'mt-1 block';
-                        actorAndTime.textContent = `${entry.actor} · ${entry.at}`;
-                        item.append(tables, actorAndTime);
-                        historyList.append(item);
-                    });
-                    historyEmpty.classList.toggle('hidden', transferHistory.length > 0);
+                    detail.querySelector('[data-detail-opened-at]').textContent = info?.opened_at || '—';
+                    detail.querySelector('[data-detail-employee]').textContent = info?.employee || card.dataset.sessionEmployee || '—';
+
+                    const items = info?.items || [];
+                    detail.querySelector('[data-detail-items]').replaceChildren(...items.map((entry) => {
+                        const row = document.createElement('li');
+                        row.className = 'flex items-start justify-between gap-3';
+                        const name = document.createElement('span');
+                        name.className = 'min-w-0 text-slate-700';
+                        name.textContent = `${entry.quantity}x ${entry.name}`;
+                        if (entry.is_pending) {
+                            const tag = document.createElement('span');
+                            tag.className = 'ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800';
+                            tag.textContent = 'chưa gửi bếp';
+                            name.append(tag);
+                        }
+                        const price = document.createElement('span');
+                        price.className = 'shrink-0 font-medium text-slate-900';
+                        price.textContent = money(entry.line_total);
+                        row.append(name, price);
+                        return row;
+                    }));
+                    detail.querySelector('[data-detail-items-empty]').classList.toggle('hidden', items.length > 0);
+                    detail.querySelector('[data-detail-total]').textContent = money(info?.total);
+                    detail.querySelector('[data-detail-paid]').textContent = money(info?.paid);
+                    detail.querySelector('[data-detail-remaining]').textContent = money(info?.remaining);
+
+                    const merged = info?.merged_codes || [];
+                    detail.querySelector('[data-detail-merge]').textContent = merged.length > 1
+                        ? `${merged.join(' + ')} (${info.merged_seats} chỗ)`
+                        : 'Không ghép';
+
+                    const guests = card.dataset.sessionGuestCount || info?.guest_count;
+                    const customer = [info?.customer_name, info?.customer_phone].filter(Boolean).join(' · ');
+                    detail.querySelector('[data-detail-customer]').textContent =
+                        [guests ? `${guests} khách` : null, customer || null, info?.note ? `Ghi chú: ${info.note}` : null].filter(Boolean).join(' — ') || '—';
                 };
 
                 const applyFilters = () => {

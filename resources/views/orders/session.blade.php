@@ -1,7 +1,8 @@
 @extends('layouts.auth')
 
-@section('title', 'Gọi món - Bàn ' . $session->table_code . ' | MESA')
-@section('heading', 'Gọi món - Bàn ' . $session->table_code)
+{{-- Màn dùng chung cho đơn tại bàn ($session có giá trị) và đơn mang về ($session = null, có $takeaway). --}}
+@section('title', 'Gọi món - ' . ($pageLabel ?? 'Bàn ' . $session?->table_code) . ' | MESA')
+@section('heading', 'Gọi món - ' . ($pageLabel ?? 'Bàn ' . $session?->table_code))
 
 @section('content')
 @php
@@ -37,6 +38,8 @@
         $groupCounts[$detectMenuGroup($menuEntry)]++;
     }
     $initialItemCount = $order ? $orderItems->sum('quantity') : 0;
+    $pageLabel = $pageLabel ?? 'Bàn '.$session?->table_code;
+    $takeaway = $takeaway ?? null;
 @endphp
 
 {{-- CSS chỉ áp dụng cho trang Order; giữ nguyên layout và nền navy của MESA. --}}
@@ -113,22 +116,40 @@
                     <svg class="h-6 w-6 text-blue-700" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="14" rx="2"/><path d="M4 9h16M7 17v4m10-4v4M9 13h6"/></svg>
                 </div>
                 <div class="min-w-0">
-                    <h1 class="text-2xl font-bold tracking-tight text-slate-900 sm:text-[30px]">Gọi món - Bàn {{ $session->table_code }}</h1>
-                    <p class="mt-1 max-w-2xl text-sm leading-6 text-slate-500">Chọn món, cập nhật số lượng và theo dõi trạng thái bếp theo thời gian thực.</p>
+                    <h1 class="text-2xl font-bold tracking-tight text-slate-900 sm:text-[30px]">Gọi món - {{ $pageLabel }}</h1>
+                    <p class="mt-1 max-w-2xl text-sm leading-6 text-slate-500">
+                        {{ $takeaway ? 'Khách mua mang đi: chọn món, gửi bếp, thu tiền rồi giao món khi bếp làm xong.' : 'Chọn món, cập nhật số lượng và theo dõi trạng thái bếp theo thời gian thực.' }}
+                    </p>
                     <div class="mt-3 flex flex-wrap gap-2">
-                        <span class="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 sm:text-sm">
-                            <svg class="h-4 w-4 text-blue-700" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                            {{ $session->guest_count }} khách
-                        </span>
-                        <span class="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 sm:text-sm">
-                            <svg class="h-4 w-4 text-blue-700" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 9 5-9 5-9-5 9-5Zm-9 10 9 5 9-5M3 17l9 5 9-5"/></svg>
-                            Dining Session #{{ $session->session_id }}
-                        </span>
+                        @if ($session)
+                            <span class="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 sm:text-sm">
+                                <svg class="h-4 w-4 text-blue-700" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                                {{ $session->guest_count }} khách
+                            </span>
+                            <span class="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 sm:text-sm">
+                                <svg class="h-4 w-4 text-blue-700" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 9 5-9 5-9-5 9-5Zm-9 10 9 5 9-5M3 17l9 5 9-5"/></svg>
+                                Dining Session #{{ $session->session_id }}
+                            </span>
+                        @else
+                            <span class="inline-flex items-center gap-2 rounded-full border border-orange-200 bg-orange-50 px-3 py-1.5 text-xs font-semibold text-orange-800 sm:text-sm">Mang về · Số {{ $takeaway['number'] ?? '' }}</span>
+                            @if ($order?->customer_name || $order?->customer_phone)
+                                <span class="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 sm:text-sm">
+                                    {{ collect([$order->customer_name, $order->customer_phone])->filter()->join(' · ') }}
+                                </span>
+                            @endif
+                            @if ($order?->note)
+                                <span class="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 sm:text-sm">Ghi chú: {{ $order->note }}</span>
+                            @endif
+                        @endif
                     </div>
                 </div>
             </div>
         </div>
     </div>
+
+    @if (session('error'))
+        <div class="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700" role="alert">{{ session('error') }}</div>
+    @endif
 
     {{-- TAB TRÊN MOBILE / TABLET --}}
     <div class="mb-3 grid grid-cols-2 gap-2 xl:hidden" role="tablist" aria-label="Chuyển giữa thực đơn và order">
@@ -155,7 +176,7 @@
                     </div>
                     <div>
                         <h2 class="text-xl font-bold text-slate-900">Thực đơn</h2>
-                        <p class="text-xs text-slate-500 sm:text-sm">Chọn món cho bàn {{ $session->table_code }}</p>
+                        <p class="text-xs text-slate-500 sm:text-sm">Chọn món cho {{ $takeaway ? 'đơn mang về #'.$takeaway['number'] : 'bàn '.$session->table_code }}</p>
                     </div>
                 </div>
                 <span class="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{{ $menuItems->count() }} món</span>
@@ -266,7 +287,8 @@
                         @forelse ($orderItems as $orderItem)
                             @php
                                 $isReadyMade = in_array($orderItem->item_type, [\App\Enums\ItemType::DRINK->value, \App\Enums\ItemType::SIDE->value], true);
-                                $canEditQuantity = $orderItem->status === 'pending' || $isReadyMade || ($orderItem->status === 'sent' && $orderItem->kitchen_status === 'new');
+                                $canEditQuantity = ! ($takeaway['is_closed'] ?? false)
+                                    && ($orderItem->status === 'pending' || $isReadyMade || ($orderItem->status === 'sent' && $orderItem->kitchen_status === 'new'));
                                 $iconKind = $orderItem->item_type === \App\Enums\ItemType::DRINK->value ? 'drink' : ($orderItem->item_type === \App\Enums\ItemType::SIDE->value ? 'side' : 'main');
                                 $statusMeta = match ($orderItem->status) {
                                     'pending' => ['Chưa gửi bếp', 'text-amber-700 bg-amber-50'],
@@ -384,6 +406,31 @@
                                     <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 12.75 6 6 9-13.5"/></svg>
                                     Đã thanh toán
                                 </a>
+                            @endif
+                        @endif
+
+                        {{-- ĐƠN MANG VỀ: in (lại) phiếu số cho khách, hoặc hủy đơn tạo nhầm. --}}
+                        @if ($takeaway)
+                            @if ($order->status !== 'cancelled' && $orderItems->whereNotIn('status', ['pending', 'cancelled'])->isNotEmpty())
+                                <a href="{{ route('orders.takeaway.slip', $order->id) }}" target="_blank" rel="noopener" data-takeaway-slip-link
+                                   class="mt-2 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-orange-300 bg-white px-4 text-sm font-semibold text-orange-700 transition hover:bg-orange-50">
+                                    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z"/></svg>
+                                    In phiếu khách (số {{ $takeaway['number'] }})
+                                </a>
+                            @endif
+                            @if ($order->status === 'completed')
+                                <p class="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-center text-sm font-semibold text-emerald-800">Đã giao cho khách · Đơn hoàn tất</p>
+                            @elseif ($order->status === 'cancelled')
+                                <p class="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-center text-sm font-semibold text-rose-700">Đơn mang về đã hủy</p>
+                            @else
+                                {{-- Đơn tự hoàn tất khi bên giao món bấm "Đã phục vụ" và khách đã trả đủ tiền (TakeawayCompletion). --}}
+                                @if ($takeaway['can_cancel'])
+                                    <form action="{{ route('orders.takeaway.cancel', $order->id) }}" method="POST" class="mt-2"
+                                          onsubmit="return confirm('Hủy đơn mang về #{{ $takeaway['number'] }}?');">
+                                        @csrf
+                                        <button type="submit" class="min-h-10 w-full rounded-xl border border-rose-200 bg-white px-4 text-sm font-semibold text-rose-700 transition hover:bg-rose-50">Hủy đơn</button>
+                                    </form>
+                                @endif
                             @endif
                         @endif
                     </div>

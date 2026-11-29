@@ -11,6 +11,7 @@ use App\Http\Controllers\Kitchen\Concerns\ResolvesBranchScope;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Payment;
+use App\Services\Order\TakeawayCompletion;
 use App\Services\Payment\OrderPaymentService;
 use App\Services\Payment\VietQrPayload;
 use Illuminate\Http\RedirectResponse;
@@ -90,6 +91,8 @@ class PaymentController extends Controller
 
         $payment = $this->payments->payCash($order, (int) $validated['tendered_amount'], $request->user());
         $remaining = $this->payments->summary($order)['remaining'];
+        // Đơn mang về đã giao món trước: thu đủ tiền là đơn tự hoàn tất.
+        app(TakeawayCompletion::class)->completeIfDone($order, $request->user());
 
         // Khách đưa thiếu tiền mặt: tạo luôn mã QR cho phần còn lại.
         if ($remaining > 0) {
@@ -102,11 +105,23 @@ class PaymentController extends Controller
             ));
         }
 
-        return redirect()->route('payments.show', $order)->with('success', sprintf(
+        return $this->afterFullPayment($order)->with('success', sprintf(
             'Đã thanh toán %sđ bằng tiền mặt. Tiền thừa trả khách: %sđ.',
             number_format((int) $payment->amount, 0, ',', '.'),
             number_format((int) $payment->change_amount, 0, ',', '.'),
         ));
+    }
+
+    /**
+     * Thu đủ tiền: đơn mang về sang phiếu số và tự bật hộp in để đưa khách giữ; đơn tại bàn về trang thanh toán như cũ.
+     */
+    private function afterFullPayment(Order $order): RedirectResponse
+    {
+        $isTakeaway = $order->session_id === null && $order->channel === \App\Enums\OrderChannel::TAKEAWAY;
+
+        return $isTakeaway
+            ? redirect()->route('orders.takeaway.slip', ['orderId' => $order->getKey(), 'auto' => 1])
+            : redirect()->route('payments.show', $order);
     }
 
     /**
@@ -144,8 +159,9 @@ class PaymentController extends Controller
         $this->authorizeOrder($request, $payment->order, ConstantHelper::PERM_PAYMENT_REQUEST);
 
         $payment = $this->payments->confirmQr($payment, $request->user());
+        app(TakeawayCompletion::class)->completeIfDone($payment->order, $request->user());
 
-        return redirect()->route('payments.show', $payment->order_id)->with('success', sprintf(
+        return $this->afterFullPayment($payment->order)->with('success', sprintf(
             'Đã thanh toán %sđ qua QR / chuyển khoản.',
             number_format((int) $payment->amount, 0, ',', '.'),
         ));
@@ -218,6 +234,6 @@ class PaymentController extends Controller
             ->filter()
             ->join(', ');
 
-        return filled($tableCodes) ? 'Bàn '.$tableCodes : 'Mang về';
+        return filled($tableCodes) ? 'Bàn '.$tableCodes : $order->takeawayLabel();
     }
 }

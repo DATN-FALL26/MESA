@@ -2,9 +2,15 @@
 
 namespace App\Http\Controllers\table;
 
+use App\Enums\OrderChannel;
+use App\Enums\OrderItemStatus;
+use App\Enums\OrderStatus;
 use App\Enums\SessionStatus;
 use App\Enums\TableStatus;
 use App\Helpers\ConstantHelper;
+use App\Http\Controllers\OrderController;
+use App\Services\Order\TakeawayCompletion;
+use App\Services\Payment\OrderPaymentService;
 use App\Http\Controllers\table\Concerns\ResolvesTableBranch;
 use App\Models\Area;
 use App\Models\AuditLog;
@@ -65,6 +71,8 @@ class TableController extends BaseController
         $openSessionsByTableId = $openSessionTables->mapWithKeys(
             fn (SessionTable $sessionTable) => [$sessionTable->table_id => $sessionTable->session],
         );
+        $mergeGroupsByTableId = $this->buildMergeGroups($openSessionTables);
+        $takeawayOrders = $this->activeTakeawayOrders($currentBranchId);
         $ordersBySessionId = Order::query()
             ->with(['items', 'payments'])
             ->whereIn('session_id', $openSessionsByTableId->values()->pluck('id'))
@@ -98,6 +106,11 @@ class TableController extends BaseController
                     'status' => $order->status instanceof \App\Enums\OrderStatus
                         ? $order->status->value
                         : (string) $order->status,
+                    'customer_name' => $order->customer_name,
+                    'customer_phone' => $order->customer_phone,
+                    // Cùng cách tính với trang thanh toán (chỉ món đã gửi bếp).
+                    'payment_summary' => collect(app(\App\Services\Payment\OrderPaymentService::class)->summary($order))
+                        ->only(['total', 'paid', 'remaining'])->all(),
                     'total' => (float) $order->total_amount,
                     'paid' => (float) $order->payments
                         ->where('status', 'success')
@@ -121,6 +134,32 @@ class TableController extends BaseController
             $tableOrderSummariesByTableId[$tableId] = $ordersBySessionId->get($session->id);
         }
         $tableOrderSummariesByTableId = collect($tableOrderSummariesByTableId);
+        // Khung "Chi tiết bàn" (admin): món + tiền, ghép bàn, khách, nhân viên phục vụ của phiên đang mở.
+        $tableSessionDetails = $openSessionsByTableId->map(function ($session, $tableId) use ($tableOrderSummariesByTableId, $mergeGroupsByTableId): array {
+            $order = $tableOrderSummariesByTableId->get($tableId);
+            $merge = $mergeGroupsByTableId->get((int) $tableId);
+            $money = $order['payment_summary'] ?? ['total' => 0, 'paid' => 0, 'remaining' => 0];
+
+            return [
+                'opened_at' => $session->opened_at?->format('H:i d/m'),
+                'guest_count' => (int) $session->guest_count,
+                'note' => $session->note,
+                'employee' => $session->openedByUser?->full_name,
+                'customer_name' => $order['customer_name'] ?? null,
+                'customer_phone' => $order['customer_phone'] ?? null,
+                'merged_codes' => $merge['codes'] ?? [],
+                'merged_seats' => $merge['seats'] ?? null,
+                'items' => collect($order['items'] ?? [])->map(fn (array $item): array => [
+                    'name' => $item['name'].($item['variant'] ? ' ('.$item['variant'].')' : ''),
+                    'quantity' => $item['quantity'],
+                    'line_total' => (int) round($item['line_total']),
+                    'is_pending' => $item['status'] === 'pending',
+                ])->values()->all(),
+                'total' => (int) $money['total'],
+                'paid' => (int) $money['paid'],
+                'remaining' => (int) $money['remaining'],
+            ];
+        });
         $transferLogs = AuditLog::query()
             ->where('branch_id', $currentBranchId)
             ->where('entity_type', 'dining_session')
@@ -170,9 +209,140 @@ class TableController extends BaseController
             'branches',
             'currentBranchId',
             'openSessionsByTableId',
+            'mergeGroupsByTableId',
             'tableOrderSummariesByTableId',
             'tableTransferHistoryByTableId',
+            'tableSessionDetails',
+            'takeawayOrders',
         ));
+    }
+
+    /**
+     * Đơn mang về vừa hoàn tất còn hiện trong khung chờ thêm khoảng này (giây) rồi ẩn, giống cột "Hoàn thành" của bếp.
+     */
+    public const TAKEAWAY_DONE_VISIBLE_SECONDS = 15;
+
+    /**
+     * Đơn mang về chưa giao cho khách (và đơn vừa hoàn tất trong 15 giây), cũ nhất lên trước,
+     * kèm tiến độ bếp và tiền còn phải thu.
+     *
+     * @return \Illuminate\Support\Collection<int, array<string, mixed>>
+     */
+    private function activeTakeawayOrders(int $branchId): \Illuminate\Support\Collection
+    {
+        $payments = app(OrderPaymentService::class);
+        $completion = app(TakeawayCompletion::class);
+        $baseQuery = fn () => Order::query()
+            ->where('branch_id', $branchId)
+            ->where('channel', OrderChannel::TAKEAWAY)
+            ->whereNull('session_id');
+
+        // Gỡ đơn bị kẹt: đã giao hết món và đã trả đủ nhưng chưa hoàn tất (vd. giao trước khi có tự hoàn tất).
+        $baseQuery()
+            ->whereNotIn('status', [OrderStatus::COMPLETED, OrderStatus::CANCELLED])
+            ->whereDoesntHave('items', fn (Builder $query) => $query->whereNotIn('status', [OrderItemStatus::SERVED, OrderItemStatus::CANCELLED]))
+            ->whereHas('items', fn (Builder $query) => $query->where('status', OrderItemStatus::SERVED))
+            ->get()
+            ->each(fn (Order $order) => $completion->completeIfDone($order));
+
+        return $baseQuery()
+            ->with('items:id,order_id,status,quantity')
+            ->where(fn (Builder $query) => $query
+                ->whereNotIn('status', [OrderStatus::COMPLETED, OrderStatus::CANCELLED])
+                ->orWhere(fn (Builder $doneQuery) => $doneQuery
+                    ->where('status', OrderStatus::COMPLETED)
+                    ->where('completed_at', '>=', now()->subSeconds(self::TAKEAWAY_DONE_VISIBLE_SECONDS))))
+            ->orderBy('id')
+            ->get()
+            ->map(function (Order $order) use ($payments): array {
+                $statuses = $order->items
+                    ->reject(fn ($item) => $item->status === OrderItemStatus::CANCELLED)
+                    ->map(fn ($item) => $item->status);
+                [$label, $tone] = match (true) {
+                    $order->status === OrderStatus::COMPLETED => ['Đã giao · Hoàn tất', 'done'],
+                    $statuses->isEmpty() => ['Chưa chọn món', 'slate'],
+                    $statuses->contains(OrderItemStatus::PENDING) => ['Chưa gửi bếp', 'amber'],
+                    $statuses->contains(fn ($status) => in_array($status, [OrderItemStatus::SENT, OrderItemStatus::PREPARING], true)) => ['Bếp đang làm', 'sky'],
+                    $statuses->contains(OrderItemStatus::READY) => ['Chờ giao món', 'emerald'],
+                    // Đã giao hết món mà đơn vẫn mở nghĩa là khách chưa trả đủ tiền.
+                    default => ['Chờ thu tiền', 'amber'],
+                };
+                $summary = $payments->summary($order);
+
+                return [
+                    'id' => $order->id,
+                    'number' => OrderController::takeawayNumber($order->order_no),
+                    'customer' => collect([$order->customer_name, $order->customer_phone])->filter()->join(' · '),
+                    'item_count' => (int) $order->items->reject(fn ($item) => $item->status === OrderItemStatus::CANCELLED)->sum('quantity'),
+                    'status_label' => $label,
+                    'status_tone' => $tone,
+                    'remaining' => $summary['remaining'],
+                    'is_paid' => $summary['total'] > 0 && $summary['remaining'] === 0,
+                    'created_at' => $order->created_at?->format('H:i'),
+                    'is_done' => $order->status === OrderStatus::COMPLETED,
+                    'url' => route('orders.takeaway.show', $order->id),
+                ];
+            });
+    }
+
+    /**
+     * Bàn gốc là bàn vào phiên sớm nhất; các bàn gộp sau đều trỏ về bàn đó.
+     *
+     * Luôn nạp đủ mọi bàn của phiên, kể cả khi danh sách bàn đang hiển thị bị lọc theo khu vực.
+     *
+     * @param  Collection<int, SessionTable>  $sessionTables
+     * @return \Illuminate\Support\Collection<int, array<string, mixed>>
+     */
+    private function buildMergeGroups(Collection $sessionTables): \Illuminate\Support\Collection
+    {
+        $groups = collect();
+        $sessionIds = $sessionTables->pluck('session_id')->unique()->values();
+        if ($sessionIds->isEmpty()) {
+            return $groups;
+        }
+
+        $allLinks = SessionTable::query()
+            ->with('diningTable:id,code,seats')
+            ->whereIn('session_id', $sessionIds)
+            ->whereNull('left_at')
+            ->get();
+        $tablesById = $allLinks->pluck('diningTable')->filter()->keyBy('id');
+
+        foreach ($allLinks->groupBy('session_id') as $links) {
+            if ($links->count() < 2) {
+                continue;
+            }
+
+            $ordered = $links
+                ->sortBy(fn (SessionTable $link): array => [
+                    $link->joined_at?->getTimestamp() ?? PHP_INT_MAX,
+                    (int) $link->table_id,
+                ])
+                ->values();
+            $source = $ordered->first();
+            $sourceId = (int) $source->table_id;
+            // Giữ cùng thứ tự và độ dài với table_ids để phía JS ghép theo vị trí.
+            $codes = $ordered
+                ->map(fn (SessionTable $link): string => $tablesById->get($link->table_id)?->code ?? '—')
+                ->values()
+                ->all();
+            $group = [
+                'session_id' => (int) $source->session_id,
+                'source_id' => $sourceId,
+                'source_code' => $tablesById->get($source->table_id)?->code ?? '—',
+                'codes' => $codes,
+                'table_ids' => $ordered->pluck('table_id')->map(fn ($id): int => (int) $id)->all(),
+                'seats' => (int) $ordered->sum(fn (SessionTable $link): int => (int) ($tablesById->get($link->table_id)?->seats ?? 0)),
+            ];
+
+            foreach ($ordered as $link) {
+                $groups->put((int) $link->table_id, array_merge($group, [
+                    'is_source' => (int) $link->table_id === $sourceId,
+                ]));
+            }
+        }
+
+        return $groups;
     }
 
     public function store(Request $request): JsonResponse
@@ -273,16 +443,20 @@ class TableController extends BaseController
             ->orderBy('code')
             ->get();
 
-        $openSessionsByTableId = SessionTable::query()
+        $openSessionTables = SessionTable::query()
             ->with('session.openedByUser')
             ->whereIn('table_id', $tables->pluck('id'))
             ->whereNull('left_at')
             ->whereHas('session', fn (Builder $query) => $query->where('status', SessionStatus::OPEN))
-            ->get()
-            ->mapWithKeys(fn (SessionTable $sessionTable) => [$sessionTable->table_id => $sessionTable->session]);
+            ->get();
+        $openSessionsByTableId = $openSessionTables->mapWithKeys(
+            fn (SessionTable $sessionTable) => [$sessionTable->table_id => $sessionTable->session],
+        );
+        $mergeGroupsByTableId = $this->buildMergeGroups($openSessionTables);
 
         foreach ($tables as $table) {
             $openSession = $openSessionsByTableId->get($table->getKey());
+            $table->setAttribute('merge_group', $mergeGroupsByTableId->get($table->getKey()));
             if ($openSession !== null) {
                 $table->setAttribute('status', TableStatus::OCCUPIED);
                 $table->setAttribute('open_session', [
@@ -326,7 +500,8 @@ class TableController extends BaseController
             ],
             'code' => ['required', 'string', 'max:20', $uniqueCode],
             'seats' => ['required', 'integer', 'min:1', 'max:32767'],
-            'status' => ['required', Rule::in(TableStatus::values())],
+            // Quán không nhận đặt bàn nên không cho chọn trạng thái "Đã đặt".
+            'status' => ['required', Rule::in(array_values(array_diff(TableStatus::values(), [TableStatus::RESERVED->value])))],
         ];
     }
 }

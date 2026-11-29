@@ -147,6 +147,27 @@ Route::middleware('auth')->prefix('orders')->name('orders.')->group(function () 
         ->middleware(['permission:order.create', 'branch.access:order.create'])
         ->name('start');
 
+    // Đơn mang về: khách mua mang đi, không ngồi bàn.
+    Route::post('/takeaway', [OrderController::class, 'createTakeaway'])
+        ->middleware('permission:order.create')
+        ->name('takeaway.store');
+
+    Route::get('/takeaway/{orderId}', [OrderController::class, 'showTakeaway'])
+        ->middleware('permission:order.view')
+        ->whereNumber('orderId')
+        ->name('takeaway.show');
+
+    // Phiếu số đưa khách giữ khi chờ món (khổ 80mm, in qua trình duyệt).
+    Route::get('/takeaway/{orderId}/slip', [OrderController::class, 'takeawaySlip'])
+        ->middleware('permission:order.view')
+        ->whereNumber('orderId')
+        ->name('takeaway.slip');
+
+    Route::post('/takeaway/{orderId}/cancel', [OrderController::class, 'cancelTakeaway'])
+        ->middleware('permission:order.update')
+        ->whereNumber('orderId')
+        ->name('takeaway.cancel');
+
     Route::post('/{orderId}/items/{menuItemId}', [OrderController::class, 'addItem'])
         ->middleware(['permission:order.update', 'branch.access:order.update'])
         ->name('items.add');

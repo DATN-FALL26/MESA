@@ -60,7 +60,7 @@
 <body>
     <div class="page">
         <article class="slip">
-            <p class="title">{{ $stationLabel }} {{ filled($tableCodes) ? $tableCodes : '· MANG VỀ' }}</p>
+            <p class="title">{{ $stationLabel }} {{ filled($tableCodes) ? $tableCodes : '· '.mb_strtoupper($order->takeawayLabel()) }}</p>
             <p class="code">Mã ĐH: {{ $orderCode }}</p>
 
             <div class="info">

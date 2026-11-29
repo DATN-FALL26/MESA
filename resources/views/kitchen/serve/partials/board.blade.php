@@ -25,6 +25,13 @@
                     <div class="min-w-0">
                         <div class="flex flex-wrap items-center gap-2">
                             <p class="text-lg font-bold text-slate-900">{{ $group['place'] }}</p>
+                            {{-- Đơn mang về: hiện tên + 3 số cuối SĐT để gọi đúng khách và đối chiếu với phiếu khách đang giữ. --}}
+                            @if ($group['order']->session_id === null && ($group['order']->customer_name || $group['order']->customer_phone))
+                                @php $servePhone = preg_replace('/\D+/', '', (string) $group['order']->customer_phone); @endphp
+                                <span data-serve-customer class="rounded-full bg-orange-50 px-2.5 py-0.5 text-sm font-semibold text-orange-800 ring-1 ring-orange-200">
+                                    {{ collect([$group['order']->customer_name, $servePhone !== '' ? '•••'.substr($servePhone, -3) : null])->filter()->join(' · ') }}
+                                </span>
+                            @endif
                             <x-badge :color="$isJustReady ? 'success' : 'neutral'" data-ready-at="{{ $group['readyAt']->toIso8601String() }}">
                                 {{ $minutesAgo < 1 ? 'Vừa xong' : 'Xong '.$minutesAgo.' phút trước' }}
                             </x-badge>

@@ -17,6 +17,7 @@ use App\Models\OrderBatch;
 use App\Models\OrderItem;
 use App\Models\OrderStatusHistory;
 use App\Models\User;
+use App\Services\Order\TakeawayCompletion;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -88,6 +89,8 @@ class ServeController extends Controller
             );
 
             $this->syncServedOrder($order->fresh(), $request->user());
+            // Đơn mang về: giao món xong (và đã trả đủ tiền) là đơn tự hoàn tất.
+            app(TakeawayCompletion::class)->completeIfDone($order, $request->user());
         });
 
         return $this->respond($request, 'Đã xác nhận phục vụ.');
@@ -193,7 +196,7 @@ class ServeController extends Controller
             ->filter()
             ->join(', ');
 
-        return filled($tableCodes) ? 'Bàn '.$tableCodes : 'Mang về';
+        return filled($tableCodes) ? 'Bàn '.$tableCodes : $order->takeawayLabel();
     }
 
     private function syncServedBatch(OrderBatch $batch): void

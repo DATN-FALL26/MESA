@@ -49,6 +49,55 @@ class TableControllerTest extends TestCase
             ->assertDontSee('data-modal="table-form"', false);
     }
 
+    public function test_admin_table_map_has_no_reserved_status_anywhere(): void
+    {
+        $table = $this->createTable('A01');
+        $admin = $this->createAdmin($table->branch);
+
+        // Quán không nhận đặt bàn: không còn "Đã đặt" ở thẻ thống kê, chú thích, bộ lọc và form sửa bàn.
+        $this->actingAs($admin)
+            ->withSession(['branch_id' => $table->branch_id])
+            ->withoutVite()
+            ->get('/tables')
+            ->assertOk()
+            ->assertViewIs('tables.admin.index')
+            ->assertDontSee('data-status-count="reserved"', false)
+            ->assertDontSee('<option value="reserved"', false)
+            ->assertSee('data-status-count="cleaning"', false);
+
+        $this->actingAs($admin)
+            ->withSession(['branch_id' => $table->branch_id])
+            ->postJson('/api/tables', [
+                'code' => 'A02',
+                'branch_id' => $table->branch_id,
+                'area_id' => $table->area_id,
+                'seats' => 4,
+                'status' => 'reserved',
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['status']);
+    }
+
+    public function test_admin_table_cards_have_no_stray_text_before_them(): void
+    {
+        $table = $this->createTable('A01');
+
+        $html = $this->actingAs($this->createAdmin($table->branch))
+            ->withSession(['branch_id' => $table->branch_id])
+            ->withoutVite()
+            ->get('/tables')
+            ->assertOk()
+            ->assertViewIs('tables.admin.index')
+            ->getContent();
+
+        // Từng lỗi: file thẻ bàn admin bị gõ nhầm "ba" trước @php nên mỗi thẻ có chữ "ba" lạc, lưới bị lệch.
+        preg_match_all('/>([^<>]*)<div\s+data-table-card/u', $html, $matches);
+        $this->assertNotEmpty($matches[1], 'Không tìm thấy thẻ bàn trong trang admin.');
+        foreach ($matches[1] as $textBeforeCard) {
+            $this->assertSame('', trim($textBeforeCard), 'Có chữ lạc trước thẻ bàn: "'.trim($textBeforeCard).'"');
+        }
+    }
+
     public function test_admin_table_map_uses_the_layout_management_view(): void
     {
         $table = $this->createTable('A01');
@@ -106,6 +155,66 @@ class TableControllerTest extends TestCase
             });
     }
 
+    public function test_table_map_shows_merge_badges_for_source_and_merged_tables(): void
+    {
+        $source = $this->createTable('A01', TableStatus::OCCUPIED);
+        $target = $this->createTable('A02', TableStatus::OCCUPIED, $source->branch, $source->area);
+        $waiter = $this->createWaiter($source->branch);
+        $session = $this->createOpenSession($source, $waiter);
+        SessionTable::query()->create([
+            'session_id' => $session->id,
+            'table_id' => $target->id,
+            'joined_at' => now()->addMinute(),
+        ]);
+
+        $this->actingAs($waiter)
+            ->withSession(['branch_id' => $source->branch_id])
+            ->withoutVite()
+            ->get('/tables')
+            ->assertOk()
+            ->assertSeeText('Gộp A02')
+            ->assertSeeText('Gộp A01')
+            ->assertViewHas('mergeGroupsByTableId', function ($groups) use ($source, $target): bool {
+                return $groups->get($source->id)['is_source'] === true
+                    && $groups->get($target->id)['source_id'] === $source->id;
+            });
+    }
+
+    public function test_open_session_modal_shows_the_logged_in_waiter_instead_of_a_picker(): void
+    {
+        $table = $this->createTable('A01');
+        $waiter = $this->createWaiter($table->branch);
+
+        $this->actingAs($waiter)
+            ->withSession(['branch_id' => $table->branch_id])
+            ->withoutVite()
+            ->get('/tables')
+            ->assertOk()
+            ->assertSeeInOrder(['data-open-employee-name', $waiter->full_name], false)
+            ->assertDontSee('data-employee-select', false);
+    }
+
+    public function test_table_map_keeps_the_table_from_the_url_selected_after_reload(): void
+    {
+        $first = $this->createTable('A01');
+        $second = $this->createTable('A02', TableStatus::AVAILABLE, $first->branch, $first->area);
+
+        $response = $this->actingAs($this->createWaiter($first->branch))
+            ->withSession(['branch_id' => $first->branch_id])
+            ->withoutVite()
+            ->get('/tables?table='.$second->id)
+            ->assertOk()
+            ->assertSeeInOrder(['data-table-id="'.$second->id.'"', 'aria-pressed="true"'], false);
+
+        // Thẻ bàn A01 (đoạn HTML từ A01 tới A02) không còn được chọn mặc định.
+        $html = $response->getContent();
+        $firstStart = strpos($html, 'data-table-id="'.$first->id.'"');
+        $secondStart = strpos($html, 'data-table-id="'.$second->id.'"');
+        $firstCard = substr($html, $firstStart, $secondStart - $firstStart);
+        $this->assertStringContainsString('aria-pressed="false"', $firstCard);
+        $this->assertStringNotContainsString('aria-pressed="true"', $firstCard);
+    }
+
     public function test_admin_can_view_an_open_session_without_session_actions(): void
     {
             $table = $this->createTable('A01');
@@ -125,6 +234,51 @@ class TableControllerTest extends TestCase
                 ->assertDontSeeText('Chuyển sang bàn khác')
                 ->assertDontSee('data-modal="open-session"', false)
                 ->assertDontSee('data-modal="transfer-session"', false);
+    }
+
+    public function test_admin_table_detail_shows_items_money_merge_customer_and_waiter_instead_of_transfer_history(): void
+    {
+        $source = $this->createTable('A01', TableStatus::OCCUPIED);
+        $target = $this->createTable('A02', TableStatus::OCCUPIED, $source->branch, $source->area);
+        $waiter = $this->createWaiter($source->branch);
+        $session = $this->createOpenSession($source, $waiter);
+        SessionTable::query()->create(['session_id' => $session->id, 'table_id' => $target->id, 'joined_at' => now()->addMinute()]);
+
+        $categoryId = \Illuminate\Support\Facades\DB::table('categories')->insertGetId(['name' => 'Phở', 'sort_order' => 1, 'is_active' => true, 'created_at' => now(), 'updated_at' => now()]);
+        $menuItemId = \Illuminate\Support\Facades\DB::table('menu_items')->insertGetId([
+            'category_id' => $categoryId, 'sku' => 'TEST-DETAIL', 'name' => 'Phở Tái', 'item_type' => 'dish', 'station_code' => 'PHO',
+            'base_price' => 45000, 'tax_rate' => 0, 'prep_time_seconds' => 300, 'is_active' => true, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $order = \App\Models\Order::query()->create([
+            'branch_id' => $source->branch_id, 'session_id' => $session->id, 'order_no' => 'TEST-DETAIL-1', 'status' => 'sent',
+            'customer_name' => 'Chị Lan', 'subtotal' => 90000, 'discount_amount' => 0, 'tax_amount' => 0, 'total_amount' => 90000, 'created_by' => $waiter->id,
+        ]);
+        \Illuminate\Support\Facades\DB::table('order_items')->insert([
+            'order_id' => $order->id, 'menu_item_id' => $menuItemId, 'item_name_snapshot' => 'Phở Tái', 'unit_price_snapshot' => 45000,
+            'quantity' => 2, 'line_total' => 90000, 'status' => 'sent', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        $response = $this->actingAs($this->createAdmin($source->branch))
+            ->withSession(['branch_id' => $source->branch_id])
+            ->withoutVite()
+            ->get('/tables?table='.$source->id)
+            ->assertOk()
+            ->assertSeeText('Món đã gọi')
+            ->assertSeeText('Còn phải thu')
+            ->assertSeeText('Ghép bàn')
+            ->assertSeeText('Khách hàng')
+            ->assertSeeText('Nhân viên phục vụ')
+            ->assertDontSeeText('Lịch sử chuyển bàn')
+            ->assertDontSee('data-table-transfer-history', false);
+
+        $detail = $response->viewData('tableSessionDetails')->get($source->id);
+        $this->assertSame([['name' => 'Phở Tái', 'quantity' => 2, 'line_total' => 90000, 'is_pending' => false]], $detail['items']);
+        $this->assertSame(['A01', 'A02'], $detail['merged_codes']);
+        $this->assertSame('Chị Lan', $detail['customer_name']);
+        $this->assertSame($waiter->full_name, $detail['employee']);
+        $this->assertSame(90000, $detail['total']);
+        $this->assertSame(90000, $detail['remaining']);
+        $this->assertSame(2, $detail['guest_count']);
     }
 
     public function test_table_map_hides_transfer_history_for_waiter_and_closed_session(): void
@@ -201,6 +355,46 @@ class TableControllerTest extends TestCase
             ->assertJsonPath('data.0.status', TableStatus::OCCUPIED->value)
             ->assertJsonPath('data.0.open_session.guest_count', 2)
             ->assertJsonPath('data.0.open_session.employee_name', $waiter->full_name);
+    }
+
+    public function test_status_endpoint_reports_full_merge_group_even_when_filtered_by_area(): void
+    {
+        $source = $this->createTable('A01', TableStatus::OCCUPIED);
+        $otherArea = Area::query()->create([
+            'branch_id' => $source->branch_id,
+            'code' => 'B',
+            'name' => 'Khu B',
+            'default_seats' => 4,
+            'is_active' => true,
+        ]);
+        $target = $this->createTable('B01', TableStatus::OCCUPIED, $source->branch, $otherArea);
+        $waiter = $this->createWaiter($source->branch);
+        $session = $this->createOpenSession($source, $waiter);
+        SessionTable::query()->create([
+            'session_id' => $session->id,
+            'table_id' => $target->id,
+            'joined_at' => now()->addMinute(),
+        ]);
+
+        $this->actingAs($waiter)
+            ->withSession(['branch_id' => $source->branch_id])
+            ->getJson('/api/tables/status?area_id='.$otherArea->id)
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.code', 'B01')
+            ->assertJsonPath('data.0.merge_group.is_source', false)
+            ->assertJsonPath('data.0.merge_group.source_id', $source->id)
+            ->assertJsonPath('data.0.merge_group.source_code', 'A01')
+            ->assertJsonPath('data.0.merge_group.codes', ['A01', 'B01'])
+            ->assertJsonPath('data.0.merge_group.seats', 8);
+
+        $this->actingAs($waiter)
+            ->withSession(['branch_id' => $source->branch_id])
+            ->getJson('/api/tables/status')
+            ->assertOk()
+            ->assertJsonPath('data.0.code', 'A01')
+            ->assertJsonPath('data.0.merge_group.is_source', true)
+            ->assertJsonPath('data.1.merge_group.is_source', false);
     }
 
     public function test_waiter_cannot_create_a_table_without_layout_management_permission(): void

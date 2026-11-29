@@ -119,6 +119,9 @@
 
                 @if ($order->session_id)
                     <x-button :href="route('orders.session', $order->session_id)" variant="outline" class="w-full">Quay lại order</x-button>
+                @else
+                    {{-- Đơn mang về không có phiên bàn: quay lại màn gọi món của chính đơn đó. --}}
+                    <x-button :href="route('orders.takeaway.show', $order->id)" variant="outline" class="w-full">Quay lại đơn mang về</x-button>
                 @endif
 
                 @if ($payments->isNotEmpty())

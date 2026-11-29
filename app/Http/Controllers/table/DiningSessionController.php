@@ -45,11 +45,13 @@ class DiningSessionController extends BaseController
         $validated = $request->validate([
             'table_id' => ['required', 'integer'],
             'guest_count' => ['required', 'integer', 'min:1', 'max:32767'],
+            'note' => ['nullable', 'string', 'max:255'],
             'opened_by' => [
                 'nullable',
                 'integer',
                 Rule::exists((new User)->getTable(), 'id')->where('status', UserStatus::ACTIVE->value),
             ],
+            'allow_overcapacity' => ['sometimes', 'boolean'],
         ]);
 
         $branchId = $this->requireBranchId($request);
@@ -57,6 +59,13 @@ class DiningSessionController extends BaseController
             ->where('branch_id', $branchId)
             ->where('is_active', true)
             ->findOrFail($validated['table_id']);
+        // Khách đông hơn số ghế: chỉ cho mở khi nhân viên đã xác nhận (sau đó gộp thêm bàn).
+        $overCapacity = (int) $validated['guest_count'] > (int) $table->seats;
+        if ($overCapacity && ! ($validated['allow_overcapacity'] ?? false)) {
+            throw ValidationException::withMessages([
+                'guest_count' => 'Bàn '.$table->code.' chỉ có '.$table->seats.' chỗ ngồi. Số khách không được vượt quá sức chứa.',
+            ]);
+        }
 
         $openedBy = $validated['opened_by'] ?? Auth::id();
         if ($openedBy === null) {
@@ -98,6 +107,7 @@ class DiningSessionController extends BaseController
                 'opened_by' => $openedBy,
                 'opened_at' => now(),
                 'guest_count' => $validated['guest_count'],
+                'note' => $validated['note'] ?? null,
                 'status' => SessionStatus::OPEN,
             ]);
 
@@ -122,6 +132,7 @@ class DiningSessionController extends BaseController
             'data' => $session->toArray() + [
                 'table_id' => $table->getKey(),
                 'table' => $table,
+                'over_capacity' => $overCapacity,
             ],
         ], 201);
     }
@@ -181,8 +192,8 @@ class DiningSessionController extends BaseController
                 ->join('dining_tables', 'session_tables.table_id', '=', 'dining_tables.id')
                 ->sum('dining_tables.seats');
 
-            if ((int) $validated['guest_count'] > (int) $capacity
-                && ! ($validated['allow_overcapacity'] ?? false)) {
+            $overCapacity = (int) $validated['guest_count'] > (int) $capacity;
+            if ($overCapacity && ! ($validated['allow_overcapacity'] ?? false)) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Số khách vượt sức chứa '.(int) $capacity.' chỗ của phiên.',
@@ -212,7 +223,7 @@ class DiningSessionController extends BaseController
                     'guest_count' => $session->guest_count,
                     'note' => $session->note,
                     'opened_by' => $session->opened_by,
-                    'allow_overcapacity' => (bool) ($validated['allow_overcapacity'] ?? false),
+                    'over_capacity' => $overCapacity,
                 ],
                 'ip_address' => $request->ip(),
                 'created_at' => now(),
@@ -294,12 +305,36 @@ class DiningSessionController extends BaseController
                         'message' => 'Phiên chưa thể đóng vì vẫn còn món chưa gửi xuống bếp.',
                     ], 409);
                 }
+
+                // Phải mang hết món ra bàn ("Đã phục vụ") rồi mới đóng phiên.
+                $unservedCounts = $order->items()
+                    ->whereIn('status', [OrderItemStatus::SENT->value, OrderItemStatus::PREPARING->value, OrderItemStatus::READY->value])
+                    ->get(['status'])
+                    ->countBy(fn ($item) => $item->status === OrderItemStatus::READY ? 'ready' : 'cooking');
+                if ($unservedCounts->isNotEmpty()) {
+                    $parts = array_filter([
+                        $unservedCounts->get('cooking') ? $unservedCounts->get('cooking').' món bếp chưa làm xong' : null,
+                        $unservedCounts->get('ready') ? $unservedCounts->get('ready').' món đã xong nhưng chưa mang ra bàn' : null,
+                    ]);
+
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Phiên chưa thể đóng vì còn '.implode(' và ', $parts).'. Hãy phục vụ hết món rồi đóng phiên.',
+                    ], 409);
+                }
             }
             $closedAt = now();
             $activeTableIds = SessionTable::query()
                 ->where('session_id', $session->getKey())
                 ->whereNull('left_at')
                 ->pluck('table_id');
+
+            // Khách chưa gọi món nào (bỏ qua món đã hủy) thì bàn không bẩn: trả thẳng về Trống, không cần qua bước dọn.
+            $hasOrderedItems = Order::query()
+                ->where('session_id', $session->getKey())
+                ->whereHas('items', fn (Builder $query) => $query->where('status', '!=', OrderItemStatus::CANCELLED->value))
+                ->exists();
+            $nextTableStatus = $hasOrderedItems ? TableStatus::CLEANING : TableStatus::AVAILABLE;
 
             $session->update([
                 'status' => SessionStatus::CLOSED,
@@ -313,7 +348,7 @@ class DiningSessionController extends BaseController
                 ->where('branch_id', $branchId)
                 ->whereKey($activeTableIds)
                 ->lockForUpdate()
-                ->update(['status' => TableStatus::CLEANING]);
+                ->update(['status' => $nextTableStatus]);
 
             AuditLog::query()->create([
                 'branch_id' => $branchId,
@@ -327,12 +362,14 @@ class DiningSessionController extends BaseController
                 ],
                 'new_value' => [
                     'status' => SessionStatus::CLOSED->value,
-                    'reason' => $validated['reason'] ?? 'Khách đã thanh toán và rời bàn',
-                    'table_status' => TableStatus::CLEANING->value,
+                    'reason' => $validated['reason'] ?? ($hasOrderedItems ? 'Khách đã thanh toán và rời bàn' : 'Khách rời bàn khi chưa gọi món'),
+                    'table_status' => $nextTableStatus->value,
                 ],
                 'ip_address' => $request->ip(),
                 'created_at' => $closedAt,
             ]);
+
+            $session->setAttribute('table_status_after_close', $nextTableStatus->value);
 
             return $session;
         });
@@ -341,10 +378,16 @@ class DiningSessionController extends BaseController
             return $session;
         }
 
+        $tableStatus = $session->getAttribute('table_status_after_close');
+        $session->offsetUnset('table_status_after_close');
+
         return response()->json([
             'success' => true,
-            'message' => 'Đã đóng phiên. Bàn đang chờ dọn.',
+            'message' => $tableStatus === TableStatus::AVAILABLE->value
+                ? 'Đã đóng phiên. Khách chưa gọi món nên bàn đã trống lại.'
+                : 'Đã đóng phiên. Bàn đang chờ dọn.',
             'data' => $session,
+            'table_status' => $tableStatus,
         ]);
     }
 
@@ -368,22 +411,24 @@ class DiningSessionController extends BaseController
         $cleanedTableIds = [$table->getKey()];
 
         DB::transaction(function () use ($branchId, $table, &$cleanedTableIds): void {
-            $sessionIds = AuditLog::query()
+            // Chỉ lấy lần đóng phiên GẦN NHẤT của bàn này, và đúng các bàn còn ngồi lúc đóng
+            // (không lấy phiên cũ hay bàn đã chuyển đi, vì các bàn đó có thể đang chờ dọn cho phiên khác).
+            $lastClose = AuditLog::query()
                 ->where('branch_id', $branchId)
                 ->where('entity_type', 'dining_session')
                 ->where('action', 'dining_session_close')
                 ->where('new_value->table_status', TableStatus::CLEANING->value)
                 ->whereJsonContains('old_value->table_ids', $table->getKey())
-                ->pluck('entity_id')
-                ->unique();
+                ->latest('id')
+                ->first();
 
-            if ($sessionIds->isNotEmpty()) {
-                $mergedTableIds = SessionTable::query()
-                    ->whereIn('session_id', $sessionIds)
-                    ->pluck('table_id')
-                    ->filter()
-                    ->unique();
-                $cleanedTableIds = $mergedTableIds->push($table->getKey())->unique()->values()->all();
+            if ($lastClose !== null) {
+                $cleanedTableIds = collect($lastClose->old_value['table_ids'] ?? [])
+                    ->map(fn ($id): int => (int) $id)
+                    ->push($table->getKey())
+                    ->unique()
+                    ->values()
+                    ->all();
             }
 
             DiningTable::query()
@@ -466,8 +511,26 @@ class DiningSessionController extends BaseController
                 ->whereKey($sourceLink->session_id)
                 ->lockForUpdate()
                 ->firstOrFail();
-            $sourceCapacity = (int) $sourceTable->seats;
-            $totalCapacity = $sourceCapacity + (int) $targetTables->sum('seats');
+            // Phiên có thể đã gộp sẵn nhiều bàn: sức chứa hiện tại là tổng mọi bàn còn trong phiên.
+            $currentTables = DiningTable::query()
+                ->join('session_tables', 'session_tables.table_id', '=', 'dining_tables.id')
+                ->where('session_tables.session_id', $session->getKey())
+                ->whereNull('session_tables.left_at')
+                ->orderBy('session_tables.joined_at')
+                ->orderBy('dining_tables.id')
+                ->get(['dining_tables.id', 'dining_tables.code', 'dining_tables.seats', 'dining_tables.area_id']);
+
+            // Gộp bàn = kê bàn sát nhau, nên chỉ gộp được bàn cùng khu với bàn gốc (bàn vào phiên sớm nhất).
+            $rootAreaId = (int) ($currentTables->first()?->area_id ?? $sourceTable->area_id ?? 0);
+            $otherAreaTarget = $targetTables->first(fn (DiningTable $table): bool => (int) ($table->area_id ?? 0) !== $rootAreaId);
+            if ($otherAreaTarget !== null) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Bàn '.$otherAreaTarget->code.' khác khu với bàn gốc nên không gộp được. Hãy chọn bàn cùng khu hoặc dùng Chuyển bàn.',
+                ], 422);
+            }
+
+            $totalCapacity = (int) $currentTables->sum('seats') + (int) $targetTables->sum('seats');
             if ($session->guest_count > $totalCapacity && ! ($validated['allow_overcapacity'] ?? false)) {
                 return response()->json([
                     'success' => false,
@@ -493,12 +556,12 @@ class DiningSessionController extends BaseController
                 'entity_type' => 'dining_session',
                 'entity_id' => $session->getKey(),
                 'old_value' => [
-                    'table_ids' => [$sourceTable->getKey()],
-                    'table_codes' => [$sourceTable->code],
+                    'table_ids' => $currentTables->pluck('id')->all(),
+                    'table_codes' => $currentTables->pluck('code')->all(),
                 ],
                 'new_value' => [
-                    'table_ids' => [$sourceTable->getKey(), ...$targetTables->pluck('id')->all()],
-                    'table_codes' => [$sourceTable->code, ...$targetTables->pluck('code')->all()],
+                    'table_ids' => [...$currentTables->pluck('id')->all(), ...$targetTables->pluck('id')->all()],
+                    'table_codes' => [...$currentTables->pluck('code')->all(), ...$targetTables->pluck('code')->all()],
                     'guest_count' => $session->guest_count,
                     'allow_overcapacity' => (bool) ($validated['allow_overcapacity'] ?? false),
                 ],
@@ -534,6 +597,7 @@ class DiningSessionController extends BaseController
     {
         $validated = $request->validate([
             'target_table_id' => ['required', 'integer', 'not_in:'.$tableId],
+            'allow_overcapacity' => ['sometimes', 'boolean'],
         ]);
         $branchId = $this->requireBranchId($request);
         $userId = Auth::id();
@@ -591,6 +655,22 @@ class DiningSessionController extends BaseController
                 ->where('status', SessionStatus::OPEN)
                 ->lockForUpdate()
                 ->firstOrFail();
+
+            // Sức chứa sau khi chuyển = các bàn khác còn trong phiên (nếu đang gộp) + bàn đích.
+            $remainingSeats = (int) DiningTable::query()
+                ->join('session_tables', 'session_tables.table_id', '=', 'dining_tables.id')
+                ->where('session_tables.session_id', $session->getKey())
+                ->whereNull('session_tables.left_at')
+                ->where('dining_tables.id', '!=', $sourceTable->getKey())
+                ->sum('dining_tables.seats');
+            $capacityAfter = $remainingSeats + (int) $targetTable->seats;
+            if ($session->guest_count > $capacityAfter && ! ($validated['allow_overcapacity'] ?? false)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Bàn '.$targetTable->code.' chỉ đủ '.$capacityAfter.' chỗ nhưng phiên có '.$session->guest_count.' khách.',
+                    'requires_confirmation' => true,
+                ], 422);
+            }
             $transferredAt = now();
 
             $sourceSessionTable->update(['left_at' => $transferredAt]);

@@ -34,9 +34,8 @@
     data-session-opened-by="{{ $openSession?->opened_by ?? '' }}"
     data-session-note="{{ $openSession?->note ?? '' }}"
     data-order-summary="{{ json_encode($orderSummary ?? null, JSON_UNESCAPED_UNICODE) }}"
-    data-session-opened-by="{{ $openSession?->opened_by ?? '' }}"
-    data-session-note="{{ $openSession?->note ?? '' }}"
     data-table-transfer-history="{{ json_encode($transferHistory) }}"
+    data-merge-group="{{ json_encode($mergeGroup ?? null, JSON_UNESCAPED_UNICODE) }}"
     class="group flex min-h-40 flex-col rounded-2xl border p-4 text-left shadow-sm transition duration-200 hover:-translate-y-0.5 hover:shadow-md {{ $selected ? 'border-emerald-600 bg-emerald-50 ring-2 ring-emerald-200' : 'border-slate-300 bg-white hover:border-slate-400' }}"
 >
     <button
@@ -58,7 +57,13 @@
         </span>
 
         <span class="mt-5 block">
-            <span class="block text-xl font-semibold tracking-tight text-slate-900">{{ $table->code }}</span>
+            <span class="flex flex-wrap items-center gap-2">
+                <span class="text-xl font-semibold tracking-tight text-slate-900">{{ $table->code }}</span>
+                {{-- Nhãn gộp bàn: chỉ ghi các bàn còn lại trong nhóm, ví dụ A01 hiện "Gộp A02". --}}
+                <span data-card-merge class="{{ $mergeGroup ? 'inline-flex' : 'hidden' }} items-center rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 ring-1 ring-indigo-100">
+                    <span data-card-merge-text>@if ($mergeGroup)Gộp {{ implode(', ', array_values(array_diff($mergeGroup['codes'], [$table->code]))) }}@endif</span>
+                </span>
+            </span>
             <span class="mt-1 flex items-center gap-1.5 text-xs text-slate-500">
                 <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M16 18.75a4 4 0 0 0-8 0m8 0h3.25v-.5a3.25 3.25 0 0 0-5.49-2.35M8 18.75H4.75v-.5a3.25 3.25 0 0 1 5.49-2.35M12 12a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm6.25 1.25a2.25 2.25 0 1 0 0-4.5" />

@@ -9,14 +9,17 @@
         'reserved' => 'Đã đặt',
         'cleaning' => 'Cần dọn',
     ];
+    // Quán không nhận đặt bàn: không hiện "Đã đặt" ở thống kê, chú thích và bộ lọc
+    // (vẫn giữ nhãn ở trên để bàn cũ lỡ ở trạng thái này vẫn hiển thị được).
+    $filterStatusLabels = array_diff_key($statusLabels, ['reserved' => true]);
     $statusDefinitions = [
         ['key' => 'available', 'label' => 'Trống', 'icon' => 'M5.25 6.75h13.5M5.25 12h13.5M5.25 17.25h13.5'],
         ['key' => 'occupied', 'label' => 'Đang dùng', 'icon' => 'M15.75 6.75a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.5 20.25a7.5 7.5 0 0 1 15 0'],
-        ['key' => 'reserved', 'label' => 'Đã đặt', 'icon' => 'M8.25 6.75h7.5M8.25 10.5h7.5m-7.5 3.75h4.5M6.75 3.75h10.5A2.25 2.25 0 0 1 19.5 6v12a2.25 2.25 0 0 1-2.25 2.25H6.75A2.25 2.25 0 0 1 4.5 18V6a2.25 2.25 0 0 1 2.25-2.25Z'],
         ['key' => 'cleaning', 'label' => 'Cần dọn', 'icon' => 'M4.5 19.5h15m-13.5-3 7.5-12 7.5 12h-15Z'],
     ];
     $statusCounts = $allTables->countBy(fn ($table) => $tableStatusValue($table));
-    $selectedTable = $allTables->first();
+    // Giữ bàn đang chọn qua lần tải lại (?table=<id>), mặc định là bàn đầu tiên.
+    $selectedTable = $allTables->firstWhere('id', (int) request()->query('table')) ?? $allTables->first();
     $selectedTableStatus = $selectedTable ? $tableStatusValue($selectedTable) : null;
 @endphp
 
@@ -48,6 +51,12 @@
                         </select>
                     </form>
                 @endif
+                @if (auth()->user()?->hasPermission('order.create'))
+                    <button type="button" data-takeaway-open class="inline-flex items-center gap-2 rounded-xl bg-orange-600 px-3.5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-orange-700">
+                        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" /></svg>
+                        Đơn mang về
+                    </button>
+                @endif
                 <button type="button" data-refresh-tables class="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60">
                     <svg data-refresh-icon class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M20.25 12a8.25 8.25 0 0 1-14.09 5.84M3.75 12A8.25 8.25 0 0 1 17.84 6.16M3.75 16.5v-4.5h4.5m12-4.5v4.5h-4.5" /></svg>
                     Làm mới
@@ -55,13 +64,12 @@
             </div>
         </section>
 
-        <section class="grid grid-cols-2 gap-3 xl:grid-cols-4" aria-label="Thống kê trạng thái bàn">
+        <section class="grid grid-cols-1 gap-3 sm:grid-cols-3" aria-label="Thống kê trạng thái bàn">
             @foreach ($statusDefinitions as $definition)
                 @php
                     $statStyles = [
                         'available' => ['icon' => 'bg-emerald-100 text-emerald-900', 'value' => 'text-emerald-900'],
                         'occupied' => ['icon' => 'bg-slate-200 text-slate-900', 'value' => 'text-slate-900'],
-                        'reserved' => ['icon' => 'bg-sky-100 text-sky-900', 'value' => 'text-sky-900'],
                         'cleaning' => ['icon' => 'bg-amber-100 text-amber-900', 'value' => 'text-amber-900'],
                     ];
                     $statStyle = $statStyles[$definition['key']];
@@ -80,6 +88,50 @@
                 </article>
             @endforeach
         </section>
+
+        {{-- Đơn mang về chưa giao: bấm vào để mở màn gọi món / thanh toán của đơn.
+             Vùng này tự tải lại mỗi 5 giây; đơn vừa giao hiện "Hoàn tất" thêm 15 giây rồi ẩn. --}}
+        <div data-takeaway-region>
+        @if ($takeawayOrders->isNotEmpty())
+            <section data-takeaway-list class="rounded-2xl border border-orange-200 bg-orange-50/50 p-4 shadow-sm sm:p-5" aria-label="Đơn mang về đang chờ">
+                <div class="mb-3 flex items-center justify-between gap-3">
+                    <h2 class="text-sm font-semibold text-slate-900">Đơn mang về đang chờ</h2>
+                    <span class="rounded-full bg-orange-100 px-2.5 py-1 text-xs font-semibold text-orange-800">{{ $takeawayOrders->where('is_done', false)->count() }} đơn</span>
+                </div>
+                @php
+                    $takeawayTones = [
+                        'slate' => 'bg-slate-100 text-slate-700',
+                        'amber' => 'bg-amber-100 text-amber-800',
+                        'sky' => 'bg-sky-100 text-sky-800',
+                        'emerald' => 'bg-emerald-100 text-emerald-800',
+                        'done' => 'bg-emerald-600 text-white',
+                    ];
+                @endphp
+                <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                    @foreach ($takeawayOrders as $takeawayOrder)
+                        <a href="{{ $takeawayOrder['url'] }}" data-takeaway-order="{{ $takeawayOrder['id'] }}" @if ($takeawayOrder['is_done']) data-takeaway-done @endif
+                           class="flex flex-col gap-2 rounded-xl border p-3.5 transition hover:-translate-y-0.5 hover:shadow-md {{ $takeawayOrder['is_done'] ? 'border-emerald-300 bg-emerald-50 opacity-80' : 'border-orange-200 bg-white hover:border-orange-400' }}">
+                            <span class="flex items-start justify-between gap-2">
+                                <span class="text-lg font-semibold tracking-tight text-slate-900">#{{ $takeawayOrder['number'] }}</span>
+                                <span class="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold {{ $takeawayTones[$takeawayOrder['status_tone']] }}">{{ $takeawayOrder['status_label'] }}</span>
+                            </span>
+                            <span class="-mt-1.5 block min-w-0 truncate text-xs text-slate-500">{{ $takeawayOrder['customer'] ?: 'Khách lẻ' }} · {{ $takeawayOrder['created_at'] }}</span>
+                            <span class="flex items-center justify-between text-xs">
+                                <span class="text-slate-600">{{ $takeawayOrder['item_count'] }} món</span>
+                                @if ($takeawayOrder['is_paid'])
+                                    <span class="font-semibold text-emerald-700">Đã thanh toán</span>
+                                @elseif ($takeawayOrder['remaining'] > 0)
+                                    <span class="font-semibold text-rose-700">Còn thu {{ number_format($takeawayOrder['remaining'], 0, ',', '.') }}đ</span>
+                                @else
+                                    <span class="text-slate-400">Chưa tính tiền</span>
+                                @endif
+                            </span>
+                        </a>
+                    @endforeach
+                </div>
+            </section>
+        @endif
+        </div>
 
         <section class="overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-sm">
             <div class="border-b border-slate-200 p-4 sm:p-5">
@@ -104,7 +156,7 @@
                         </label>
                         <select data-status-filter aria-label="Lọc theo trạng thái" class="rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-medium text-slate-800 outline-none focus:border-emerald-600 focus:ring-4 focus:ring-emerald-600/10">
                             <option value="all">Mọi trạng thái</option>
-                            @foreach ($statusLabels as $key => $label)
+                            @foreach ($filterStatusLabels as $key => $label)
                                 <option value="{{ $key }}">{{ $label }}</option>
                             @endforeach
                         </select>
@@ -122,7 +174,6 @@
                         <div class="hidden items-center gap-3 text-[11px] text-slate-500 sm:flex">
                             <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-emerald-500"></span>Trống</span>
                             <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-slate-500"></span>Đang dùng</span>
-                            <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-sky-500"></span>Đã đặt</span>
                             <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-amber-500"></span>Cần dọn</span>
                         </div>
                     </div>
@@ -142,6 +193,7 @@
                                         'table' => $table,
                                         'selected' => $selectedTable?->id === $table->id,
                                         'openSession' => $openSessionsByTableId->get($table->id),
+                                        'mergeGroup' => $mergeGroupsByTableId->get($table->id),
                                         'orderSummary' => $tableOrderSummariesByTableId->get($table->id),
                                         'transferHistory' => $tableTransferHistoryByTableId->get($table->id, collect()),
                                     ])
@@ -165,16 +217,6 @@
                 </div>
 
                 <aside class="border-t border-slate-200 bg-slate-100 p-4 sm:p-5 2xl:border-l 2xl:border-t-0" aria-label="Chi tiết bàn đang chọn">
-                    <div class="mb-4 flex items-center justify-between gap-3">
-                        <div>
-                            <h2 class="text-sm font-semibold text-slate-900">Chi tiết bàn</h2>
-                            <p class="mt-0.5 text-xs text-slate-500">Chọn một bàn để xem thông tin.</p>
-                        </div>
-                        <span class="rounded-lg bg-white p-2 text-slate-400 ring-1 ring-slate-200">
-                            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path stroke-linecap="round" stroke-linejoin="round" d="M12 11v5m0-8h.01" /></svg>
-                        </span>
-                    </div>
-
                     <div data-table-detail @class(['hidden' => !$selectedTable])>
                         <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                             <div class="flex items-start justify-between gap-3 border-b border-slate-100 px-4 py-3">
@@ -190,12 +232,12 @@
                             <div data-detail-session class="{{ $openSessionsByTableId->has($selectedTable?->id ?? 0) ? '' : 'hidden ' }}rounded-xl border border-emerald-200 bg-emerald-50 p-3.5">
                                 <p class="text-sm font-semibold text-emerald-950">Phiên #<span data-detail-session-id>{{ $openSessionsByTableId->get($selectedTable?->id ?? 0)?->id }}</span></p>
                                 <p class="mt-1 text-xs text-emerald-900"><span data-detail-guest-count>{{ $openSessionsByTableId->get($selectedTable?->id ?? 0)?->guest_count }}</span> khách · Nhân viên: <span data-detail-employee>{{ $openSessionsByTableId->get($selectedTable?->id ?? 0)?->openedByUser?->full_name ?? '—' }}</span></p>
-                                <button type="button" data-order-session class="mt-3 w-full rounded-lg bg-blue-600 px-3 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700">Gọi món</button>
+                                <button type="button" data-order-session class="mt-3 min-h-11 w-full rounded-lg bg-blue-600 px-3 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700">Gọi món</button>
                                 <div class="mt-2 grid grid-cols-2 gap-2">
-                                    <button type="button" data-update-session class="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800">Cập nhật</button>
-                                    <button type="button" data-merge-session class="rounded-lg border border-sky-300 bg-white px-2.5 py-2 text-xs font-semibold text-sky-900">Gộp bàn</button>
-                                    <button type="button" data-transfer-table class="rounded-lg border border-emerald-300 bg-white px-2.5 py-2 text-xs font-semibold text-emerald-950">Chuyển bàn</button>
-                                    <button type="button" data-close-session class="rounded-lg bg-slate-800 px-2.5 py-2 text-xs font-semibold text-white">Đóng phiên</button>
+                                    <button type="button" data-update-session class="min-h-10 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800">Cập nhật</button>
+                                    <button type="button" data-merge-session class="min-h-10 rounded-lg border border-sky-300 bg-white px-2.5 py-2 text-xs font-semibold text-sky-900">Gộp bàn</button>
+                                    <button type="button" data-transfer-table class="min-h-10 rounded-lg border border-emerald-300 bg-white px-2.5 py-2 text-xs font-semibold text-emerald-950">Chuyển bàn</button>
+                                    <button type="button" data-close-session class="min-h-10 rounded-lg border border-rose-200 bg-white px-2.5 py-2 text-xs font-semibold text-rose-700">Đóng phiên</button>
                                 </div>
                                 <p data-session-error class="mt-2 hidden text-xs font-medium text-rose-700" role="alert"></p>
                             </div>
@@ -205,6 +247,10 @@
                                     <p class="mt-1 text-xs text-slate-500">Sức chứa tiêu chuẩn: <span data-empty-seats>{{ $selectedTable?->seats ?? '—' }}</span> chỗ</p>
                                     <button type="button" data-open-table class="{{ $selectedTable && $selectedTable->status === \App\Enums\TableStatus::AVAILABLE ? '' : 'hidden ' }}mt-3 w-full rounded-lg bg-emerald-700 px-3 py-2.5 text-sm font-semibold text-white">Mở phiên phục vụ mới</button>
                                 </div>
+                            </div>
+                            <div data-detail-merge class="mt-4 flex flex-wrap items-center gap-1.5 border-t border-slate-200 pt-3">
+                                <span class="mr-1 text-xs font-semibold text-slate-700">Gộp bàn:</span>
+                                <div data-detail-merge-content class="flex flex-wrap items-center gap-1.5"></div>
                             </div>
                             <div data-clean-session class="{{ $selectedTable && $selectedTable->status === \App\Enums\TableStatus::CLEANING ? '' : 'hidden ' }}rounded-xl border border-amber-200 bg-amber-50 p-4 text-center">
                                 <p class="text-sm font-semibold text-slate-900">Bàn cần dọn</p>
@@ -277,6 +323,7 @@
     @include('tables.pos.partials.update-session-modal')
     @include('tables.pos.partials.merge-session-modal')
     @include('tables.pos.partials.close-session-modal')
+    @include('tables.pos.partials.takeaway-modal')
 
     @push('scripts')
         <script>
@@ -296,6 +343,7 @@
                 const updateModal = document.querySelector('[data-modal="update-session"]');
                 const mergeModal = document.querySelector('[data-modal="merge-session"]');
                 const closeModal = document.querySelector('[data-modal="close-session"]');
+                const takeawayModal = document.querySelector('[data-modal="takeaway"]');
                 const openSessionForm = openModal.querySelector('[data-open-session-form]');
                 const transferForm = transferModal.querySelector('[data-transfer-form]');
                 const transferTarget = transferForm.elements.namedItem('target_table_id');
@@ -317,7 +365,8 @@
                     reserved: 'bg-sky-500',
                     cleaning: 'bg-amber-500',
                 };
-                let selectedCard = cards[0] || null;
+                const initialTableId = new URL(window.location.href).searchParams.get('table');
+                let selectedCard = cards.find((item) => item.dataset.tableId === initialTableId) || cards[0] || null;
                 let activeArea = 'all';
 
                 const showModal = (modal) => {
@@ -331,7 +380,7 @@
                     if (!modal) return;
                     modal.classList.add('hidden');
                     modal.classList.remove('flex');
-                    if ([openModal, transferModal, updateModal, mergeModal, closeModal].every((item) => item.classList.contains('hidden'))) {
+                    if ([openModal, transferModal, updateModal, mergeModal, closeModal, takeawayModal].every((item) => item.classList.contains('hidden'))) {
                         document.body.classList.remove('overflow-hidden');
                     }
                 };
@@ -343,8 +392,64 @@
 
                 const statusBadgeClasses = (status) => statusClasses[status] || statusClasses.occupied;
 
-                const updateCardStatus = (card, status, openSession = null) => {
+                // Nhãn gộp nhỏ cạnh mã bàn: ghi các bàn còn lại trong nhóm, ví dụ A01 hiện "Gộp A02".
+                const renderMergeBadge = (card, mergeGroup) => {
+                    card.dataset.mergeGroup = JSON.stringify(mergeGroup || null);
+                    const badge = card.querySelector('[data-card-merge]');
+                    if (!badge) return;
+                    badge.classList.toggle('hidden', !mergeGroup);
+                    badge.classList.toggle('inline-flex', Boolean(mergeGroup));
+                    const others = mergeGroup ? mergeGroup.codes.filter((code) => code !== card.dataset.code) : [];
+                    badge.querySelector('[data-card-merge-text]').textContent = mergeGroup ? `Gộp ${others.join(', ')}` : '';
+                };
+
+                // Tải lại trang và giữ bàn tableId được chọn; openMerge = true thì tự mở modal gộp bàn sau khi tải.
+                const reloadPage = (tableId = selectedCard?.dataset.tableId, openMerge = false) => {
+                    const url = new URL(window.location.href);
+                    if (tableId) url.searchParams.set('table', tableId);
+                    if (openMerge) {
+                        url.searchParams.set('merge', '1');
+                    } else {
+                        url.searchParams.delete('merge');
+                    }
+                    window.location.assign(url.toString());
+                };
+
+                // Bàn gốc của nhóm gộp (bàn vào phiên sớm nhất); bàn không gộp thì là chính nó.
+                const rootCardOf = (card) => {
+                    const mergeGroup = JSON.parse(card?.dataset.mergeGroup || 'null');
+                    if (!mergeGroup || mergeGroup.is_source) return card;
+                    return cards.find((item) => item.dataset.tableId === String(mergeGroup.source_id)) || card;
+                };
+
+                // Bàn trống sát nhóm đang ngồi nhất, dựa theo thứ tự bàn trong khu (tối đa 2 bàn: bên trái và bên phải).
+                const nearestTableIds = (rootCard, candidates) => {
+                    const areaCards = cards.filter((item) => item.dataset.areaId === rootCard.dataset.areaId);
+                    const groupIndexes = areaCards
+                        .map((item, index) => (item.dataset.sessionId && item.dataset.sessionId === rootCard.dataset.sessionId ? index : -1))
+                        .filter((index) => index >= 0);
+                    if (groupIndexes.length === 0) return new Set();
+                    const distances = candidates.map((item) => {
+                        const index = areaCards.indexOf(item);
+                        return { id: item.dataset.tableId, distance: Math.min(...groupIndexes.map((groupIndex) => Math.abs(groupIndex - index))) };
+                    });
+                    const minDistance = Math.min(...distances.map((item) => item.distance));
+                    return new Set(distances.filter((item) => item.distance === minDistance).slice(0, 2).map((item) => item.id));
+                };
+
+                // Sức chứa của phiên: tổng ghế các bàn đang gộp, hoặc ghế của riêng bàn đó.
+                const sessionCapacity = (card) => {
+                    const mergeGroup = JSON.parse(card.dataset.mergeGroup || 'null');
+                    return Number(mergeGroup?.seats || card.dataset.seats || 0);
+                };
+                const sessionTableCodes = (card) => {
+                    const mergeGroup = JSON.parse(card.dataset.mergeGroup || 'null');
+                    return mergeGroup?.codes?.join(' + ') || card.dataset.code;
+                };
+
+                const updateCardStatus = (card, status, openSession = null, mergeGroup = null) => {
                     card.dataset.status = status;
+                    renderMergeBadge(card, mergeGroup);
                     const badge = card.querySelector('[data-card-status]');
                     const dot = card.querySelector('[data-card-status-dot]');
                     const label = card.querySelector('[data-card-status-label]');
@@ -362,18 +467,26 @@
                 };
 
                 const updateCounts = () => {
-                    const counts = { available: 0, occupied: 0, reserved: 0, cleaning: 0 };
+                    const counts = { available: 0, occupied: 0, cleaning: 0 };
                     cards.forEach((card) => {
                         if (Object.hasOwn(counts, card.dataset.status)) counts[card.dataset.status]++;
                     });
                     Object.entries(counts).forEach(([status, count]) => {
-                        manager.querySelector(`[data-status-count="${status}"]`).textContent = count;
-                        manager.querySelector(`[data-status-summary="${status}"]`).textContent = count;
+                        const countEl = manager.querySelector(`[data-status-count="${status}"]`);
+                        const summaryEl = manager.querySelector(`[data-status-summary="${status}"]`);
+                        if (countEl) countEl.textContent = count;
+                        if (summaryEl) summaryEl.textContent = count;
                     });
                 };
 
                 const updateDetail = (card) => {
                     selectedCard = card;
+                    // Ghi bàn đang chọn lên URL để F5 hoặc tải lại vẫn giữ đúng bàn.
+                    if (card) {
+                        const url = new URL(window.location.href);
+                        url.searchParams.set('table', card.dataset.tableId);
+                        window.history.replaceState(null, '', url.toString());
+                    }
                     cards.forEach((item) => {
                         const selected = item === card;
                         item.querySelector('[data-card-select]').setAttribute('aria-pressed', String(selected));
@@ -466,6 +579,32 @@
                             });
                         }
                     }
+                    const mergeGroup = JSON.parse(card.dataset.mergeGroup || 'null');
+                    const mergeBlock = detail.querySelector('[data-detail-merge]');
+                    const mergeContent = detail.querySelector('[data-detail-merge-content]');
+                    mergeBlock.classList.toggle('hidden', !hasOpenSession || !mergeGroup);
+                    mergeContent.replaceChildren();
+                    if (mergeGroup) {
+                        // Một dòng gọn: A01 + A02 · 8 ghế (bàn gốc in đậm hơn).
+                        mergeGroup.codes.forEach((code, index) => {
+                            if (index > 0) {
+                                const plus = document.createElement('span');
+                                plus.className = 'text-slate-400';
+                                plus.textContent = '+';
+                                mergeContent.append(plus);
+                            }
+                            const chip = document.createElement('span');
+                            const isRoot = mergeGroup.table_ids?.[index] === mergeGroup.source_id;
+                            chip.className = `rounded-full px-2 py-0.5 text-xs font-semibold ${isRoot ? 'bg-indigo-600 text-white' : 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-100'}`;
+                            chip.textContent = code;
+                            if (isRoot) chip.title = 'Bàn gốc';
+                            mergeContent.append(chip);
+                        });
+                        const seats = document.createElement('span');
+                        seats.className = 'text-xs text-slate-500';
+                        seats.textContent = `· ${mergeGroup.seats} ghế`;
+                        mergeContent.append(seats);
+                    }
                     detail.querySelector('[data-open-table]').classList.toggle('hidden', card.dataset.status !== 'available');
                 };
 
@@ -504,6 +643,7 @@
                         const validationMessage = payload.errors ? Object.values(payload.errors).flat().join(' ') : '';
                         const error = new Error(validationMessage || payload.message || `Yêu cầu không thành công (HTTP ${response.status}).`);
                         error.status = response.status;
+                        error.requiresConfirmation = payload.requires_confirmation === true;
                         throw error;
                     }
                     return payload;
@@ -513,24 +653,61 @@
                     if (!card || card.dataset.status !== 'available') return;
                     updateDetail(card);
                     openSessionForm.reset();
-                    openSessionForm.elements.namedItem('guest_count').value = 2;
+                    openSessionForm.elements.namedItem('guest_count').value = Math.min(2, Number(card.dataset.seats || 2));
+                    openSessionForm.elements.namedItem('note').value = '';
+                    openModal.querySelector('[data-open-capacity]').textContent = `Tiêu chuẩn: ${card.dataset.seats} ghế`;
+                    const guestInput = openSessionForm.elements.namedItem('guest_count');
+                    const submitButton = openModal.querySelector('[data-open-submit]');
+                    const warning = openModal.querySelector('[data-open-overcapacity]');
+                    const presetButtons = [...openModal.querySelectorAll('[data-open-guest-preset]')];
+                    const updateGuestCount = () => {
+                        let guestCount = Math.max(1, Number(guestInput.value || 1));
+                        guestCount = Number.isFinite(guestCount) ? guestCount : 1;
+                        guestInput.value = guestCount;
+                        const capacity = Number(card.dataset.seats || 4);
+                        const overCapacity = guestCount > capacity;
+                        warning.classList.toggle('hidden', !overCapacity);
+                        warning.textContent = overCapacity
+                            ? `Bàn ${card.dataset.code} chỉ có ${capacity} chỗ cho ${guestCount} khách. Mở phiên xong bạn sẽ được chuyển sang chọn bàn để gộp thêm.`
+                            : '';
+                        openModal.dataset.overCapacity = overCapacity ? '1' : '';
+                        submitButton.textContent = overCapacity ? 'Mở phiên & gộp bàn' : 'Xác nhận mở bàn';
+                        presetButtons.forEach((button) => {
+                            const preset = Number(button.dataset.openGuestPreset);
+                            const active = preset === guestCount;
+                            button.className = active
+                                ? 'rounded-lg border border-emerald-500 bg-emerald-50 px-1 py-2 text-xs font-bold text-emerald-800'
+                                : 'rounded-lg border border-slate-200 bg-white px-1 py-2 text-xs font-semibold text-slate-700 transition hover:border-emerald-400 hover:bg-emerald-50';
+                        });
+                    };
+                    openModal.querySelector('[data-open-guest-minus]').onclick = () => {
+                        guestInput.value = Math.max(1, Number(guestInput.value || 1) - 1);
+                        updateGuestCount();
+                    };
+                    openModal.querySelector('[data-open-guest-plus]').onclick = () => {
+                        guestInput.value = Number(guestInput.value || 1) + 1;
+                        updateGuestCount();
+                    };
+                    presetButtons.forEach((button) => {
+                        button.onclick = () => {
+                            guestInput.value = Number(button.dataset.openGuestPreset);
+                            updateGuestCount();
+                        };
+                    });
+                    guestInput.oninput = updateGuestCount;
+                    openModal.querySelectorAll('[data-open-note-chip]').forEach((button) => {
+                        button.onclick = () => {
+                            const note = openSessionForm.elements.namedItem('note');
+                            const value = button.dataset.openNoteChip;
+                            note.value = note.value
+                                ? `${note.value.replace(/[;,\s]+$/, '')}; ${value}`
+                                : value;
+                        };
+                    });
+                    updateGuestCount();
                     setError(openModal.querySelector('[data-open-error]'));
                     openModal.querySelector('[data-open-title]').textContent = `Mở phiên - bàn ${card.dataset.code}`;
                     showModal(openModal);
-                    const employeeSelect = openSessionForm.elements.namedItem('opened_by');
-                    employeeSelect.innerHTML = '<option value="">Tài khoản đang đăng nhập</option>';
-                    try {
-                        const response = await fetch(@json(route('api.dining-sessions.employees')), { headers: { Accept: 'application/json' } });
-                        const result = await readJson(response);
-                        result.data.forEach((employee) => {
-                            const option = document.createElement('option');
-                            option.value = employee.id;
-                            option.textContent = employee.full_name;
-                            employeeSelect.append(option);
-                        });
-                    } catch (error) {
-                        setError(openModal.querySelector('[data-open-error]'), error.message);
-                    }
                 };
 
                 const openTransferForTable = (card) => {
@@ -543,17 +720,30 @@
                     transferModal.querySelector('[data-transfer-source-info]').textContent = `${card.dataset.seats} chỗ · ${card.dataset.sessionGuestCount || 0} khách`;
                     transferModal.querySelector('[data-transfer-target-placeholder]').textContent = 'Chưa chọn';
                     transferModal.querySelector('[data-transfer-target-card]').className = 'rounded-xl border border-dashed border-slate-300 bg-slate-100 p-3';
+                    // Chuyển bàn được sang mọi khu (khách xin đổi chỗ), nhưng bàn cùng khu hiện lên đầu.
                     const availableTables = cards.filter((item) => item !== card && item.dataset.status === 'available');
                     const grid = transferModal.querySelector('[data-transfer-target]');
                     grid.replaceChildren();
                     const grouped = availableTables.reduce((groups, table) => {
-                        (groups[table.dataset.areaName] ||= []).push(table);
+                        const key = table.dataset.areaId || '';
+                        (groups[key] ||= { name: table.dataset.areaName || 'Khu vực chung', tables: [] }).tables.push(table);
                         return groups;
                     }, {});
-                    Object.entries(grouped).forEach(([areaName, tables]) => {
+                    const sameAreaKey = card.dataset.areaId || '';
+                    const orderedGroups = Object.entries(grouped).sort(([a], [b]) => Number(b === sameAreaKey) - Number(a === sameAreaKey));
+                    orderedGroups.forEach(([areaKey, { name, tables }]) => {
                         const section = document.createElement('div');
                         section.className = 'col-span-2 rounded-xl border border-slate-200 bg-white p-2.5 sm:col-span-3 lg:col-span-4';
-                        section.innerHTML = `<p class="mb-2 text-xs font-bold text-slate-700">${areaName} · ${tables.length} bàn trống</p>`;
+                        const heading = document.createElement('p');
+                        heading.className = 'mb-2 flex items-center gap-1.5 text-xs font-bold text-slate-700';
+                        heading.textContent = `${name} · ${tables.length} bàn trống`;
+                        if (areaKey === sameAreaKey) {
+                            const badge = document.createElement('span');
+                            badge.className = 'rounded-md border border-emerald-200 bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700';
+                            badge.textContent = 'Cùng khu';
+                            heading.append(badge);
+                        }
+                        section.append(heading);
                         const tableGrid = document.createElement('div');
                         tableGrid.className = 'grid grid-cols-2 gap-2 sm:grid-cols-3';
                         tables.forEach((table) => {
@@ -561,7 +751,13 @@
                             button.type = 'button';
                             button.dataset.targetTableId = table.dataset.tableId;
                             button.className = 'rounded-xl border border-slate-200 bg-slate-50 p-3 text-left';
-                            button.innerHTML = `<span class="block text-sm font-bold text-slate-950">${table.dataset.code}</span><span class="mt-1 block text-xs text-slate-500">${table.dataset.seats} chỗ</span>`;
+                            const code = document.createElement('span');
+                            code.className = 'block text-sm font-bold text-slate-950';
+                            code.textContent = table.dataset.code;
+                            const seats = document.createElement('span');
+                            seats.className = 'mt-1 block text-xs text-slate-500';
+                            seats.textContent = `${table.dataset.seats} chỗ`;
+                            button.append(code, seats);
                             button.addEventListener('click', () => {
                                 transferTarget.value = table.dataset.tableId;
                                 grid.querySelectorAll('[data-target-table-id]').forEach((item) => item.className = 'rounded-xl border border-slate-200 bg-slate-50 p-3 text-left');
@@ -597,7 +793,7 @@
                 searchInput.addEventListener('input', applyFilters);
                 statusFilter.addEventListener('change', applyFilters);
                 cards.forEach((card) => {
-                    card.querySelector('[data-card-select]').addEventListener('click', () => updateDetail(card));
+                    card.querySelector('[data-card-select]').addEventListener('click', () => updateDetail(rootCardOf(card)));
                 });
 
                 manager.querySelector('[data-open-table]')?.addEventListener('click', () => openSessionForTable(selectedCard));
@@ -610,7 +806,7 @@
                             headers: { Accept: 'application/json', 'X-CSRF-TOKEN': csrfToken },
                         });
                         await readJson(response);
-                        window.location.reload();
+                        reloadPage();
                     } catch (error) {
                         setError(detail.querySelector('[data-session-error]'), error.message);
                     }
@@ -626,6 +822,17 @@
                     closeModal.querySelector('[data-close-title]').textContent = `Phiên #${selectedCard.dataset.sessionId} · Bàn ${selectedCard.dataset.code}`;
                     closeModal.querySelector('[data-close-session-form]').reset();
                     setError(closeModal.querySelector('[data-close-error]'));
+                    // Phiên chưa có món nào (bỏ qua món đã hủy) thì bàn sạch, đóng phiên là bàn trống lại ngay.
+                    const closeSummary = JSON.parse(selectedCard.dataset.orderSummary || 'null');
+                    const hasOrderedItems = Boolean(closeSummary?.items?.some((item) => item.status !== 'cancelled'));
+                    closeModal.dataset.hasOrderedItems = hasOrderedItems ? '1' : '0';
+                    closeModal.querySelector('[data-close-question]').textContent = hasOrderedItems
+                        ? 'Khách đã thanh toán và rời bàn?'
+                        : 'Khách rời bàn khi chưa gọi món?';
+                    closeModal.querySelector('[data-close-next-status]').textContent = hasOrderedItems ? 'Cần dọn' : 'Trống';
+                    closeModal.querySelector('[data-close-submit]').textContent = hasOrderedItems
+                        ? 'Đã thanh toán, rời bàn'
+                        : 'Đóng phiên, trả bàn';
                     showModal(closeModal);
                 });
                 closeModal.querySelector('[data-close-session-form]').addEventListener('submit', async (event) => {
@@ -636,10 +843,11 @@
                         const response = await fetch(`/api/tables/${selectedCard.dataset.tableId}/dining-session/close`, {
                             method: 'POST',
                             headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken },
-                            body: JSON.stringify({ reason: 'Khách đã thanh toán và rời bàn' }),
+                            // Không gửi lý do cố định: server tự ghi đúng lý do theo việc phiên đã gọi món hay chưa.
+                            body: JSON.stringify({}),
                         });
                         await readJson(response);
-                        window.location.reload();
+                        reloadPage();
                     } catch (error) {
                         setError(closeModal.querySelector('[data-close-error]'), error.message);
                     } finally {
@@ -654,6 +862,7 @@
                     updateModal.querySelector('[data-update-title]').textContent = `Phiên #${selectedCard.dataset.sessionId} · Bàn ${selectedCard.dataset.code}`;
                     form.elements.namedItem('guest_count').value = selectedCard.dataset.sessionGuestCount || 1;
                     form.elements.namedItem('note').value = selectedCard.dataset.sessionNote || '';
+                    updateModal.querySelector('[data-update-capacity]').textContent = `Tiêu chuẩn: ${sessionCapacity(selectedCard)} ghế`;
                     const employeeSelect = form.elements.namedItem('opened_by');
                     employeeSelect.replaceChildren();
                     try {
@@ -664,6 +873,54 @@
                     } catch (error) {
                         setError(updateModal.querySelector('[data-update-error]'), error.message);
                     }
+                    const guestInput = form.elements.namedItem('guest_count');
+                    const submitButton = updateModal.querySelector('[data-update-submit]');
+                    const warning = updateModal.querySelector('[data-update-overcapacity]');
+                    const presetButtons = [...updateModal.querySelectorAll('[data-update-guest-preset]')];
+                    const updateGuestCount = () => {
+                        let guestCount = Math.max(1, Number(guestInput.value || 1));
+                        guestCount = Number.isFinite(guestCount) ? guestCount : 1;
+                        guestInput.value = guestCount;
+                        const capacity = sessionCapacity(selectedCard) || 4;
+                        const overCapacity = guestCount > capacity;
+                        warning.classList.toggle('hidden', !overCapacity);
+                        warning.textContent = overCapacity
+                            ? `Phiên có ${guestCount} khách, vượt sức chứa ${capacity} chỗ. Lưu xong bạn sẽ được chuyển sang chọn bàn để gộp thêm.`
+                            : '';
+                        updateModal.dataset.overCapacity = overCapacity ? '1' : '';
+                        submitButton.textContent = overCapacity ? 'Lưu & gộp bàn' : 'Lưu phiên';
+                        presetButtons.forEach((button) => {
+                            const preset = Number(button.dataset.updateGuestPreset);
+                            button.className = preset === guestCount
+                                ? 'rounded-lg border border-blue-500 bg-blue-50 px-1 py-2 text-xs font-bold text-blue-800'
+                                : 'rounded-lg border border-slate-200 bg-white px-1 py-2 text-xs font-semibold text-slate-700 hover:border-blue-400 hover:bg-blue-50';
+                        });
+                    };
+                    updateModal.querySelector('[data-update-guest-minus]').onclick = () => {
+                        guestInput.value = Math.max(1, Number(guestInput.value || 1) - 1);
+                        updateGuestCount();
+                    };
+                    updateModal.querySelector('[data-update-guest-plus]').onclick = () => {
+                        guestInput.value = Number(guestInput.value || 1) + 1;
+                        updateGuestCount();
+                    };
+                    presetButtons.forEach((button) => {
+                        button.onclick = () => {
+                            guestInput.value = Number(button.dataset.updateGuestPreset);
+                            updateGuestCount();
+                        };
+                    });
+                    guestInput.oninput = updateGuestCount;
+                    updateModal.querySelectorAll('[data-update-note-chip]').forEach((button) => {
+                        button.onclick = () => {
+                            const note = form.elements.namedItem('note');
+                            const value = button.dataset.updateNoteChip;
+                            note.value = note.value
+                                ? `${note.value.replace(/[;,\s]+$/, '')}; ${value}`
+                                : value;
+                        };
+                    });
+                    updateGuestCount();
                     showModal(updateModal);
                 });
                 updateModal.querySelector('[data-update-session-form]').addEventListener('submit', async (event) => {
@@ -673,7 +930,8 @@
                     const button = updateModal.querySelector('[data-update-submit]');
                     button.disabled = true;
                     setError(updateModal.querySelector('[data-update-error]'));
-                    const submit = async (allowOvercapacity = false) => {
+                    const overCapacity = updateModal.dataset.overCapacity === '1';
+                    const submit = async () => {
                         const response = await fetch(`/api/dining-sessions/${selectedCard.dataset.sessionId}`, {
                             method: 'PUT',
                             headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken },
@@ -681,22 +939,14 @@
                                 guest_count: Number(form.elements.namedItem('guest_count').value),
                                 opened_by: Number(form.elements.namedItem('opened_by').value) || null,
                                 note: form.elements.namedItem('note').value,
-                                allow_overcapacity: allowOvercapacity,
+                                allow_overcapacity: overCapacity,
                             }),
                         });
                         return readJson(response);
                     };
                     try {
-                        try {
-                            await submit(false);
-                        } catch (error) {
-                            if (error.status === 422 && window.confirm(error.message + ' Bạn có muốn tiếp tục vượt sức chứa?')) {
-                                await submit(true);
-                            } else {
-                                throw error;
-                            }
-                        }
-                        window.location.reload();
+                        await submit();
+                        reloadPage(selectedCard.dataset.tableId, overCapacity);
                     } catch (error) {
                         setError(updateModal.querySelector('[data-update-error]'), error.message);
                     } finally {
@@ -708,58 +958,80 @@
                     if (!selectedCard?.dataset.sessionId) return;
                     const target = mergeModal.querySelector('[data-merge-target]');
                     target.replaceChildren();
-                    const availableTables = cards.filter((item) => item !== selectedCard && item.dataset.status === 'available');
-                    const grouped = availableTables.reduce((groups, table) => {
-                        (groups[table.dataset.areaName] ||= []).push(table);
-                        return groups;
-                    }, {});
-                    Object.entries(grouped).forEach(([areaName, tables]) => {
+                    const sourceSeats = sessionCapacity(selectedCard);
+                    const guestCount = Number(selectedCard.dataset.sessionGuestCount || 0);
+                    const updateMergeBar = () => {
+                        const selected = [...target.querySelectorAll('input:checked')];
+                        const addedSeats = selected.reduce((sum, item) => sum + Number(item.dataset.seats || 0), 0);
+                        const totalSeats = sourceSeats + addedSeats;
+                        mergeModal.querySelector('[data-merge-source-badge]').textContent = `Đang dùng: ${sessionTableCodes(selectedCard)} (${sourceSeats} ghế)`;
+                        mergeModal.querySelector('[data-merge-selected-count]').textContent = selected.length
+                            ? `${selected.map((item) => item.dataset.code).join(', ')} (+${addedSeats} ghế)`
+                            : 'Chưa chọn bàn';
+                        const capacity = mergeModal.querySelector('[data-merge-capacity]');
+                        capacity.textContent = `= ${totalSeats} ghế · Khách hiện tại: ${guestCount}`;
+                        capacity.className = `rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${guestCount > totalSeats ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-sky-200 bg-sky-50 text-sky-800'}`;
+                        mergeModal.querySelector('[data-merge-submit]').disabled = selected.length === 0;
+                    };
+
+                    // Chỉ gộp được bàn trống CÙNG KHU với bàn gốc; nhãn "Gần nhất" cho bàn sát nhóm đang ngồi.
+                    const rootCard = rootCardOf(selectedCard);
+                    const areaName = rootCard.dataset.areaName || 'Khu vực chung';
+                    const availableTables = cards.filter((item) => item.dataset.status === 'available' && item.dataset.areaId === rootCard.dataset.areaId);
+                    const nearestIds = nearestTableIds(rootCard, availableTables);
+                    if (availableTables.length > 0) {
                         const section = document.createElement('div');
                         section.className = 'col-span-2 rounded-xl border border-slate-200 bg-white p-2.5 sm:col-span-3';
-                        section.innerHTML = `<p class="mb-2 text-xs font-bold text-slate-700">${areaName} · ${tables.length} bàn trống</p>`;
+                        const heading = document.createElement('p');
+                        heading.className = 'mb-2 text-xs font-bold text-slate-700';
+                        heading.textContent = `${areaName} · ${availableTables.length} bàn trống`;
+                        section.append(heading);
                         const grid = document.createElement('div');
-                        grid.className = 'grid grid-cols-2 gap-2';
-                        tables.forEach((table) => {
+                        grid.className = 'grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4';
+                        availableTables.forEach((table) => {
                             const label = document.createElement('label');
-                            label.className = 'cursor-pointer';
+                            label.className = 'relative cursor-pointer';
                             const checkbox = document.createElement('input');
                             checkbox.type = 'checkbox';
                             checkbox.name = 'target_table_ids[]';
                             checkbox.value = table.dataset.tableId;
                             checkbox.dataset.seats = table.dataset.seats;
+                            checkbox.dataset.code = table.dataset.code;
                             checkbox.className = 'peer sr-only';
                             const card = document.createElement('span');
-                            card.className = 'flex min-h-[82px] flex-col justify-between rounded-xl border border-slate-200 bg-slate-50 p-3 transition peer-checked:border-emerald-400 peer-checked:bg-emerald-50 peer-checked:ring-1 peer-checked:ring-emerald-200';
+                            card.className = 'relative flex min-h-[86px] flex-col justify-between rounded-xl border border-slate-200 bg-slate-50 p-3 transition peer-checked:border-indigo-500 peer-checked:bg-indigo-50 peer-checked:ring-1 peer-checked:ring-indigo-200';
                             card.innerHTML = `
                                 <span class="flex items-start justify-between gap-2">
-                                    <span class="text-sm font-bold text-slate-950">${table.dataset.code}</span>
-                                    <span data-merge-card-badge class="rounded-md border border-emerald-200 bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700">Trống</span>
+                                    <span data-merge-code class="text-sm font-bold text-slate-950"></span>
+                                    <span data-merge-check class="hidden"></span>
                                 </span>
-                                <span class="text-xs text-slate-500">${table.dataset.seats} chỗ</span>
+                                <span class="mt-1 flex items-center gap-1">
+                                    ${nearestIds.has(table.dataset.tableId) ? '<span class="rounded-md border border-emerald-200 bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700">Gần nhất</span>' : ''}
+                                    <span data-merge-seats class="text-xs text-slate-500"></span>
+                                </span>
                             `;
+                            card.querySelector('[data-merge-code]').textContent = table.dataset.code;
+                            card.querySelector('[data-merge-seats]').textContent = `${table.dataset.seats} chỗ`;
                             checkbox.addEventListener('change', () => {
-                                const selected = [...target.querySelectorAll('input:checked')];
-                                const seats = selected.reduce((sum, item) => sum + Number(item.dataset.seats || 0), 0);
-                                const badge = card.querySelector('[data-merge-card-badge]');
-                                badge.textContent = checkbox.checked ? 'Đã chọn' : 'Trống';
-                                badge.className = checkbox.checked
-                                    ? 'rounded-md border border-emerald-300 bg-emerald-600 px-1.5 py-0.5 text-[9px] font-bold text-white'
-                                    : 'rounded-md border border-emerald-200 bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700';
-                                mergeModal.querySelector('[data-merge-source-badge]').textContent = `${selectedCard.dataset.code}: ${selectedCard.dataset.seats} chỗ`;
-                                mergeModal.querySelector('[data-merge-selected-count]').textContent = selected.length ? `${selected.length} bàn · ${seats} chỗ` : 'Chưa chọn bàn';
-                                mergeModal.querySelector('[data-merge-capacity]').textContent = `Khách hiện tại: ${selectedCard.dataset.sessionGuestCount || 0} · Tổng sức chứa: ${Number(selectedCard.dataset.seats || 0) + seats}`;
-                                mergeModal.querySelector('[data-merge-submit]').disabled = selected.length === 0;
+                                const check = card.querySelector('[data-merge-check]');
+                                check.className = checkbox.checked
+                                    ? 'flex h-5 w-5 items-center justify-center rounded-full bg-indigo-600 text-white'
+                                    : 'hidden';
+                                check.innerHTML = checkbox.checked
+                                    ? '<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m5 13 4 4 10-10" /></svg>'
+                                    : '';
+                                updateMergeBar();
                             });
                             label.append(checkbox, card);
                             grid.append(label);
                         });
                         section.append(grid);
                         target.append(section);
-                    });
-                    mergeModal.querySelector('[data-merge-title]').textContent = `Phiên #${selectedCard.dataset.sessionId} · Bàn ${selectedCard.dataset.code}`;
-                    mergeModal.querySelector('[data-merge-source-badge]').textContent = `${selectedCard.dataset.code}: ${selectedCard.dataset.seats} chỗ`;
-                    mergeModal.querySelector('[data-merge-capacity]').textContent = `Khách hiện tại: ${selectedCard.dataset.sessionGuestCount || 0} · Tổng sức chứa: ${selectedCard.dataset.seats || 0}`;
-                    mergeModal.querySelector('[data-merge-submit]').disabled = true;
+                    }
+                    mergeModal.querySelector('[data-merge-no-target]').classList.toggle('hidden', availableTables.length > 0);
+                    mergeModal.querySelector('[data-merge-no-target]').textContent = `${areaName} không còn bàn trống để gộp. Bạn có thể dùng Chuyển bàn sang khu khác.`;
+                    mergeModal.querySelector('[data-merge-title]').textContent = `Phiên #${selectedCard.dataset.sessionId} · Bàn ${rootCard.dataset.code} · ${areaName}`;
+                    updateMergeBar();
                     showModal(mergeModal);
                 });
                 mergeModal.querySelector('[data-merge-session-form]').addEventListener('submit', async (event) => {
@@ -782,13 +1054,13 @@
                         try {
                             await submit(false);
                         } catch (error) {
-                            if (error.status === 422 && window.confirm(error.message + ' Bạn có muốn gộp vượt sức chứa?')) {
+                            if (error.requiresConfirmation && window.confirm(error.message + ' Bạn có muốn gộp vượt sức chứa?')) {
                                 await submit(true);
                             } else {
                                 throw error;
                             }
                         }
-                        window.location.reload();
+                        reloadPage();
                     } catch (error) {
                         setError(mergeModal.querySelector('[data-merge-error]'), error.message);
                     } finally {
@@ -802,14 +1074,26 @@
                     const submitButton = transferModal.querySelector('[data-transfer-submit]');
                     submitButton.disabled = true;
                     setError(transferModal.querySelector('[data-transfer-error]'));
-                    try {
+                    const submit = async (allowOvercapacity = false) => {
                         const response = await fetch(`/api/tables/${selectedCard.dataset.tableId}/dining-session/transfer`, {
                             method: 'POST',
                             headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken },
-                            body: JSON.stringify({ target_table_id: Number(transferTarget.value) }),
+                            body: JSON.stringify({ target_table_id: Number(transferTarget.value), allow_overcapacity: allowOvercapacity }),
                         });
-                        await readJson(response);
-                        window.location.reload();
+                        return readJson(response);
+                    };
+                    try {
+                        try {
+                            await submit(false);
+                        } catch (error) {
+                            // Bàn đích ít ghế hơn số khách: hỏi lại nhân viên trước khi chuyển.
+                            if (error.requiresConfirmation && window.confirm(error.message + ' Bạn vẫn muốn chuyển?')) {
+                                await submit(true);
+                            } else {
+                                throw error;
+                            }
+                        }
+                        reloadPage(transferTarget.value);
                     } catch (error) {
                         setError(transferModal.querySelector('[data-transfer-error]'), error.message);
                     } finally {
@@ -831,6 +1115,7 @@
                                     card,
                                     typeof table.status === 'object' ? table.status.value : table.status,
                                     table.open_session,
+                                    table.merge_group,
                                 );
                             }
                         });
@@ -851,6 +1136,7 @@
                     const submitButton = openModal.querySelector('[data-open-submit]');
                     submitButton.disabled = true;
                     setError(openModal.querySelector('[data-open-error]'));
+                    const overCapacity = openModal.dataset.overCapacity === '1';
                     try {
                         const response = await fetch(@json(route('api.dining-sessions.store')), {
                             method: 'POST',
@@ -858,11 +1144,12 @@
                             body: JSON.stringify({
                                 table_id: Number(selectedCard.dataset.tableId),
                                 guest_count: Number(openSessionForm.elements.namedItem('guest_count').value),
-                                opened_by: openSessionForm.elements.namedItem('opened_by').value || null,
+                                note: openSessionForm.elements.namedItem('note').value || null,
+                                allow_overcapacity: overCapacity,
                             }),
                         });
                         await readJson(response);
-                        window.location.reload();
+                        reloadPage(selectedCard.dataset.tableId, overCapacity);
                     } catch (error) {
                         setError(openModal.querySelector('[data-open-error]'), error.message);
                     } finally {
@@ -873,7 +1160,7 @@
                 document.querySelectorAll('[data-modal-close]').forEach((button) => button.addEventListener('click', () => {
                     hideModal(button.closest('[data-modal]'));
                 }));
-                [openModal, transferModal, updateModal, mergeModal, closeModal].forEach((modal) => modal.addEventListener('click', (event) => {
+                [openModal, transferModal, updateModal, mergeModal, closeModal, takeawayModal].forEach((modal) => modal.addEventListener('click', (event) => {
                     if (event.target === modal) hideModal(modal);
                 }));
                 document.addEventListener('keydown', (event) => {
@@ -883,12 +1170,65 @@
                         hideModal(updateModal);
                         hideModal(mergeModal);
                         hideModal(closeModal);
+                        hideModal(takeawayModal);
                     }
                 });
 
-                updateDetail(selectedCard);
+                // Khung đơn mang về tự làm mới mỗi 5 giây (bếp/phục vụ đổi trạng thái là thấy ngay,
+                // đơn vừa giao hiện "Hoàn tất" 15 giây rồi ẩn). Tạm dừng khi tab bị ẩn hoặc đang mở hộp thoại.
+                const TAKEAWAY_REFRESH_MS = 5000;
+                const refreshTakeawayRegion = async () => {
+                    const region = document.querySelector('[data-takeaway-region]');
+                    if (!region || document.hidden || document.body.classList.contains('overflow-hidden')) return;
+                    try {
+                        const response = await fetch(window.location.href, { credentials: 'same-origin', headers: { Accept: 'text/html' } });
+                        if (!response.ok) return;
+                        const fresh = new DOMParser().parseFromString(await response.text(), 'text/html').querySelector('[data-takeaway-region]');
+                        if (fresh && fresh.innerHTML !== region.innerHTML) region.replaceWith(fresh);
+                    } catch (error) {
+                        console.warn('Không tải lại được đơn mang về:', error);
+                    }
+                };
+                window.setInterval(refreshTakeawayRegion, TAKEAWAY_REFRESH_MS);
+
+                // Đơn mang về: tạo đơn rồi chuyển thẳng sang màn gọi món của đơn đó.
+                const takeawayForm = takeawayModal.querySelector('[data-takeaway-form]');
+                manager.querySelector('[data-takeaway-open]')?.addEventListener('click', () => {
+                    takeawayForm.reset();
+                    setError(takeawayModal.querySelector('[data-takeaway-error]'));
+                    showModal(takeawayModal);
+                });
+                takeawayForm.addEventListener('submit', async (event) => {
+                    event.preventDefault();
+                    const submitButton = takeawayModal.querySelector('[data-takeaway-submit]');
+                    submitButton.disabled = true;
+                    try {
+                        const response = await fetch(@json(route('orders.takeaway.store')), {
+                            method: 'POST',
+                            headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                            body: JSON.stringify(Object.fromEntries(new FormData(takeawayForm))),
+                        });
+                        const result = await readJson(response);
+                        window.location.assign(result.data.url);
+                    } catch (error) {
+                        setError(takeawayModal.querySelector('[data-takeaway-error]'), error.message);
+                        submitButton.disabled = false;
+                    }
+                });
+
+                updateDetail(rootCardOf(selectedCard));
                 updateCounts();
                 applyFilters();
+
+                // Vừa mở/cập nhật phiên vượt sức chứa: mở ngay modal gộp bàn cho bàn đang chọn.
+                const pageUrl = new URL(window.location.href);
+                if (pageUrl.searchParams.get('merge') === '1') {
+                    pageUrl.searchParams.delete('merge');
+                    window.history.replaceState(null, '', pageUrl.toString());
+                    if (selectedCard?.dataset.sessionId) {
+                        detail.querySelector('[data-merge-session]')?.click();
+                    }
+                }
             })();
         </script>
     @endpush

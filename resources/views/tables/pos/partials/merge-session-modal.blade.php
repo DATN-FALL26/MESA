@@ -12,6 +12,7 @@
                 <span data-merge-source-badge class="rounded-lg border border-emerald-300 bg-emerald-100 px-2.5 py-1.5 text-xs font-bold text-emerald-900"></span>
                 <span class="text-slate-400">+</span>
                 <span data-merge-selected-count class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700">Chưa chọn bàn</span>
+                <span class="text-slate-400">=</span>
                 <span data-merge-capacity class="ml-auto rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs font-semibold text-sky-800"></span>
             </div>
             <div class="px-5 py-4">

@@ -57,7 +57,7 @@
                                  class="flex items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 shadow-sm ring-1 ring-slate-200 {{ $isOverdue ? 'kds-card-overdue' : '' }} {{ $changeRingClass }}">
                             <div class="min-w-0">
                                 <p class="flex flex-wrap items-center gap-x-2 text-sm font-bold text-slate-900">
-                                    {{ filled($tableCodes) ? 'Bàn '.$tableCodes : 'Mang về' }}
+                                    {{ filled($tableCodes) ? 'Bàn '.$tableCodes : $order->takeawayLabel() }}
                                     <span data-timer="waiting" data-label="Chờ"
                                           data-fired-at="{{ $ticket->fired_at->toIso8601String() }}"
                                           data-since="{{ $ticket->fired_at->toIso8601String() }}"
@@ -89,7 +89,7 @@
                         <div class="flex items-start justify-between gap-2">
                             <div>
                                 <p class="text-base font-bold leading-tight text-slate-900">
-                                    {{ filled($tableCodes) ? 'Bàn '.$tableCodes : 'Mang về' }}
+                                    {{ filled($tableCodes) ? 'Bàn '.$tableCodes : $order->takeawayLabel() }}
                                 </p>
                                 <p class="mt-0.5 text-xs text-slate-500">
                                     {{ $ticket->station->name }} · #{{ $ticket->id }} · Gửi {{ $ticket->fired_at->format('H:i') }}

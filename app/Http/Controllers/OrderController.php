@@ -11,6 +11,11 @@ use App\Helpers\ConstantHelper;
 use App\Models\User;
 use App\Services\Auth\BranchAccessService;
 use Illuminate\Http\Request;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Support\Str;
+use App\Enums\OrderChannel;
+use App\Enums\OrderItemStatus;
+use App\Enums\OrderStatus;
 
 class OrderController extends Controller
 {
@@ -220,11 +225,14 @@ if ($order) {
         ->get();
 }
 
+$pageLabel = 'Bàn '.$session->table_code;
+
 return view('orders.session', compact(
     'session',
     'menuItems',
     'order',
-    'orderItems'
+    'orderItems',
+    'pageLabel'
 ));
 
 
@@ -414,7 +422,7 @@ if ($editableBatchItem) {
             ]);
     });
 
-    return redirect()->route('orders.session', $order->session_id);
+    return $this->backToOrder($order);
 }
 
 public function decreaseItem($orderId, $orderItemId)
@@ -541,7 +549,7 @@ public function decreaseItem($orderId, $orderItemId)
             ]);
     });
 
-    return redirect()->route('orders.session', $order->session_id);
+    return $this->backToOrder($order);
 }
 
 public function updateItemNote($orderId, $orderItemId)
@@ -608,7 +616,7 @@ abort_if(
             'updated_at' => now(),
         ]);
 
-    return redirect()->route('orders.session', $order->session_id);
+    return $this->backToOrder($order);
 }
 
 public function sendToKitchen($orderId)
@@ -639,8 +647,7 @@ public function sendToKitchen($orderId)
 
 
     if ($pendingItems->isEmpty()) {
-        return redirect()
-            ->route('orders.session', $order->session_id)
+        return $this->backToOrder($order)
             ->with('error', 'Không có món mới để gửi bếp.');
     }
 
@@ -714,10 +721,7 @@ public function sendToKitchen($orderId)
     });
 
 
-    return redirect()->route(
-        'orders.session',
-        $order->session_id
-    );
+    return $this->backToOrder($order);
 }
 
 public function updateKitchen($orderId)
@@ -778,11 +782,226 @@ public function updateKitchen($orderId)
             ]);
     }
 
-    return redirect()->route(
-        'orders.session',
-        $order->session_id
-    );
+    return $this->backToOrder($order);
+}
+
+/*
+|--------------------------------------------------------------------------
+| ĐƠN MANG VỀ
+|--------------------------------------------------------------------------
+| Khách mua mang đi, không ngồi bàn: order không gắn phiên (session_id = NULL),
+| channel = takeaway. Dùng chung màn gọi món, bếp và thanh toán với đơn tại bàn.
+| Luồng: tạo đơn → chọn món → gửi bếp → thanh toán → bếp làm xong → khách lấy món.
+*/
+
+/**
+ * Quay về đúng màn gọi món: đơn tại bàn về màn của phiên, đơn mang về về màn của đơn.
+ */
+private function backToOrder(object $order): RedirectResponse
+{
+    return $order->session_id
+        ? redirect()->route('orders.session', $order->session_id)
+        : redirect()->route('orders.takeaway.show', $order->id);
+}
+
+/**
+ * Số gọi khách của đơn mang về: 3 số cuối mã đơn, ví dụ MV-261126-007 → 007.
+ */
+public static function takeawayNumber(string $orderNo): string
+{
+    return (string) Str::afterLast($orderNo, '-');
+}
+
+public function createTakeaway(Request $request)
+{
+    $branchId = $this->currentBranchId($request, ConstantHelper::PERM_ORDER_CREATE);
+    $validated = $request->validate([
+        'customer_name' => ['nullable', 'string', 'max:150'],
+        'customer_phone' => ['nullable', 'string', 'max:20', 'regex:/^[0-9+ .-]*$/'],
+        'note' => ['nullable', 'string', 'max:255'],
+    ], [
+        'customer_phone.regex' => 'Số điện thoại chỉ gồm chữ số.',
+    ]);
+
+    $orderId = DB::transaction(function () use ($branchId, $validated, $request): int {
+        // Đánh số đơn mang về theo ngày trong chi nhánh: MV-yymmdd-001, 002...
+        $prefix = 'MV-'.now()->format('ymd').'-';
+        $lastOrderNo = DB::table('orders')
+            ->where('branch_id', $branchId)
+            ->where('order_no', 'like', $prefix.'%')
+            ->lockForUpdate()
+            ->orderByDesc('order_no')
+            ->value('order_no');
+        $sequence = $lastOrderNo ? ((int) Str::afterLast($lastOrderNo, '-')) + 1 : 1;
+
+        return DB::table('orders')->insertGetId([
+            'branch_id'       => $branchId,
+            'session_id'      => null,
+            'order_no'        => $prefix.str_pad((string) $sequence, 3, '0', STR_PAD_LEFT),
+            'channel'         => OrderChannel::TAKEAWAY->value,
+            'status'          => OrderStatus::DRAFT->value,
+            'subtotal'        => 0,
+            'discount_amount' => 0,
+            'tax_amount'      => 0,
+            'total_amount'    => 0,
+            'customer_name'   => filled($validated['customer_name'] ?? null) ? trim($validated['customer_name']) : null,
+            'customer_phone'  => filled($validated['customer_phone'] ?? null) ? trim($validated['customer_phone']) : null,
+            'note'            => filled($validated['note'] ?? null) ? trim($validated['note']) : null,
+            'created_by'      => $request->user()->getKey(),
+            'created_at'      => now(),
+            'updated_at'      => now(),
+        ]);
+    });
+
+    $url = route('orders.takeaway.show', $orderId);
+
+    if ($request->expectsJson()) {
+        return response()->json([
+            'success' => true,
+            'message' => 'Đã tạo đơn mang về.',
+            'data' => ['id' => $orderId, 'url' => $url],
+        ], 201);
+    }
+
+    return redirect($url);
+}
+
+public function showTakeaway(Request $request, $orderId)
+{
+    $order = $this->findTakeaway($request, $orderId, ConstantHelper::PERM_ORDER_VIEW);
+    $takeaway = $this->takeawayState($order);
+
+    // Đơn đã xong hoặc đã hủy thì chỉ xem lại, không cho thêm món.
+    $menuItems = $takeaway['is_closed']
+        ? collect()
+        : DB::table('menu_items')
+            ->where('is_active', 1)
+            ->orderBy('category_id')
+            ->orderBy('name')
+            ->get();
+
+    $orderItems = DB::table('order_items')
+        ->leftJoin('kitchen_ticket_items', 'order_items.id', '=', 'kitchen_ticket_items.order_item_id')
+        ->leftJoin('menu_items', 'order_items.menu_item_id', '=', 'menu_items.id')
+        ->where('order_items.order_id', $order->id)
+        ->where('order_items.status', '!=', 'cancelled')
+        ->select(
+            'order_items.*',
+            'kitchen_ticket_items.status as kitchen_status',
+            'kitchen_ticket_items.updated_at as kitchen_updated_at',
+            'menu_items.item_type'
+        )
+        ->orderBy('order_items.id')
+        ->get();
+
+    $session = null;
+    $pageLabel = 'Mang về #'.$takeaway['number'];
+
+    return view('orders.session', compact(
+        'session',
+        'menuItems',
+        'order',
+        'orderItems',
+        'pageLabel',
+        'takeaway'
+    ));
+}
+
+/**
+ * Phiếu số cho khách mang về: in khi thu đủ tiền (tự bật hộp in với ?auto=1) hoặc in lại từ màn gọi món.
+ * Khách giữ phiếu, nhân viên gọi số và đối chiếu số trên phiếu khi giao món.
+ */
+public function takeawaySlip(Request $request, $orderId)
+{
+    $orderRow = $this->findTakeaway($request, $orderId, ConstantHelper::PERM_ORDER_VIEW);
+    $order = \App\Models\Order::query()->with('branch')->findOrFail($orderRow->id);
+    $summary = app(\App\Services\Payment\OrderPaymentService::class)->summary($order);
+    $phone = preg_replace('/\D+/', '', (string) $order->customer_phone);
+
+    return view('orders.takeaway-slip', [
+        'order' => $order,
+        'number' => self::takeawayNumber($order->order_no),
+        'items' => $summary['items'],
+        'summary' => $summary,
+        // Chỉ in 3 số cuối điện thoại để đối chiếu, không lộ cả số của khách trên phiếu.
+        'maskedPhone' => $phone !== '' ? '•••'.substr($phone, -3) : null,
+        'autoPrint' => $request->boolean('auto'),
+    ]);
+}
+
+/**
+ * Hủy đơn mang về tạo nhầm, hoặc khách bỏ đi khi chưa gửi bếp và chưa trả tiền.
+ */
+public function cancelTakeaway(Request $request, $orderId)
+{
+    $order = $this->findTakeaway($request, $orderId, ConstantHelper::PERM_ORDER_UPDATE);
+    $state = $this->takeawayState($order);
+
+    if (! $state['can_cancel']) {
+        return $this->backToOrder($order)->with('error', 'Đơn đã gửi bếp hoặc đã thu tiền nên không hủy được.');
+    }
+
+    DB::transaction(function () use ($order, $request): void {
+        DB::table('order_items')
+            ->where('order_id', $order->id)
+            ->where('status', OrderItemStatus::PENDING->value)
+            ->update([
+                'status' => OrderItemStatus::CANCELLED->value,
+                'cancelled_reason' => 'Hủy đơn mang về',
+                'cancelled_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+        DB::table('orders')->where('id', $order->id)->update([
+            'status' => OrderStatus::CANCELLED->value,
+            'cancelled_by' => $request->user()->getKey(),
+            'cancel_reason' => 'Hủy đơn mang về',
+            'cancelled_at' => now(),
+            'updated_at' => now(),
+        ]);
+    });
+
+    return redirect()
+        ->route('tables.index')
+        ->with('success', 'Đã hủy đơn mang về #'.$state['number'].'.');
+}
+
+private function findTakeaway(Request $request, $orderId, string $permission): object
+{
+    $order = DB::table('orders')
+        ->where('id', $orderId)
+        ->where('channel', OrderChannel::TAKEAWAY->value)
+        ->whereNull('session_id')
+        ->first();
+
+    abort_if(! $order, 404);
+
+    $user = $request->user();
+    abort_unless($user instanceof User, 401);
+    $this->branchAccess->authorizeBranch($user, (int) $order->branch_id, [$permission]);
+
+    return $order;
+}
+
+/**
+ * Trạng thái để màn gọi món hiện số đơn và nút "Hủy đơn".
+ *
+ * @return array{number: string, can_cancel: bool, is_closed: bool}
+ */
+private function takeawayState(object $order): array
+{
+    $statuses = DB::table('order_items')
+        ->where('order_id', $order->id)
+        ->where('status', '!=', OrderItemStatus::CANCELLED->value)
+        ->pluck('status');
+    $paid = (int) DB::table('payments')->where('order_id', $order->id)->where('status', 'success')->sum('amount');
+    $isClosed = in_array($order->status, [OrderStatus::COMPLETED->value, OrderStatus::CANCELLED->value], true);
+
+    return [
+        'number' => self::takeawayNumber($order->order_no),
+        'can_cancel' => ! $isClosed && $paid === 0 && $statuses->every(fn ($status) => $status === OrderItemStatus::PENDING->value),
+        'is_closed' => $isClosed,
+    ];
 }
 
 }
-

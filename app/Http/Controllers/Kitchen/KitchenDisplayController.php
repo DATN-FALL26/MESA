@@ -47,7 +47,7 @@ class KitchenDisplayController extends Controller
     /**
      * Phiếu đã được phục vụ mang ra bàn còn hiện ở cột "Hoàn thành" thêm khoảng thời gian này (giây) rồi ẩn.
      */
-    public const SERVED_VISIBLE_SECONDS = 60;
+    public const SERVED_VISIBLE_SECONDS = 15;
 
     /**
      * Phiếu chờ lâu hơn số phút này sẽ được đánh dấu "Quá giờ".

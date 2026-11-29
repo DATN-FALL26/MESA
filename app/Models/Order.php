@@ -82,6 +82,22 @@ class Order extends Model
         return $this->belongsTo(DiningSession::class, 'session_id');
     }
 
+    /**
+     * Nhãn khi đơn không còn bàn nào đang ngồi (bếp / phục vụ / thu ngân dùng thay cho "Bàn ...").
+     * - Đơn mang về: kèm số gọi khách, ví dụ MV-261126-003 → "Mang về #003".
+     * - Đơn tại bàn mà phiên đã đóng: ghi rõ để không bị nhầm là đơn mang về.
+     */
+    public function takeawayLabel(): string
+    {
+        $channel = $this->channel instanceof OrderChannel ? $this->channel : OrderChannel::tryFrom((string) $this->channel);
+
+        if ($channel !== OrderChannel::TAKEAWAY) {
+            return 'Bàn đã đóng phiên · '.$this->order_no;
+        }
+
+        return 'Mang về #'.\Illuminate\Support\Str::afterLast((string) $this->order_no, '-');
+    }
+
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');

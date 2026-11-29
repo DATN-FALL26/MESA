@@ -39,7 +39,6 @@
                     <select name="status" required class="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none transition focus:border-emerald-600 focus:ring-4 focus:ring-emerald-600/10">
                         <option value="available">Trống</option>
                         <option value="occupied">Đang dùng</option>
-                        <option value="reserved">Đã đặt</option>
                         <option value="cleaning">Cần dọn</option>
                     </select>
                 </label>
