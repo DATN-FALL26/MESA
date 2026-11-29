@@ -101,7 +101,8 @@
         <main class="flex-1 p-4 sm:p-6">
             <div id="kds-board"
                  data-board-url="{{ route('kitchen.board', array_filter(['station' => $stationCode?->value, 'branch_id' => $activeBranchId])) }}"
-                 data-overdue-minutes="{{ $overdueMinutes }}">
+                 data-overdue-minutes="{{ $overdueMinutes }}"
+                 data-warning-minutes="{{ $warningMinutes }}">
                 @include('kitchen.partials.board', ['columns' => $columns])
             </div>
         </main>
@@ -112,6 +113,7 @@
             const REFRESH_INTERVAL_MS = 5000;
             const board = document.getElementById('kds-board');
             const overdueMs = Number(board.dataset.overdueMinutes) * 60 * 1000;
+            const warningMs = Number(board.dataset.warningMinutes) * 60 * 1000;
             const clock = document.getElementById('kds-clock');
             const realtime = document.getElementById('kds-realtime');
             const realtimeDot = document.getElementById('kds-realtime-dot');
@@ -142,6 +144,7 @@
                     const firedAt = Date.parse(timer.dataset.firedAt);
                     const since = Date.parse(timer.dataset.since ?? timer.dataset.firedAt);
                     const isOverdue = now - firedAt >= overdueMs;
+                    const isWarning = ! isOverdue && now - firedAt >= warningMs;
                     const label = timer.dataset.label ?? (timer.dataset.timer === 'cooking' ? 'Đang nấu' : 'Chờ');
 
                     timer.textContent = isOverdue
@@ -149,6 +152,7 @@
                         : `${label} ${formatDuration(now - since)}`;
                     timer.classList.toggle('kds-chip-overdue', isOverdue);
                     card.classList.toggle('kds-card-overdue', isOverdue);
+                    card.classList.toggle('kds-card-warning', isWarning);
                 });
 
                 clock.textContent = new Date(now).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
@@ -251,7 +255,17 @@
     </script>
 
     <style>
-        .kds-card-overdue { box-shadow: 0 0 0 2px rgb(185 28 28); }
+        /* Chờ từ 3 phút: viền vàng; quá 5 phút: viền đỏ */
+        .kds-card-warning { box-shadow: 0 0 0 3px rgb(234 179 8); animation: kds-warning-blink 1.2s ease-in-out infinite; }
+        .kds-card-overdue { box-shadow: 0 0 0 3px rgb(220 38 38); animation: kds-overdue-blink 0.8s ease-in-out infinite; }
+        @keyframes kds-warning-blink {
+            0%, 100% { box-shadow: 0 0 0 3px rgb(234 179 8); }
+            50% { box-shadow: 0 0 0 3px rgb(234 179 8 / 0.15); }
+        }
+        @keyframes kds-overdue-blink {
+            0%, 100% { box-shadow: 0 0 0 3px rgb(220 38 38); }
+            50% { box-shadow: 0 0 0 3px rgb(220 38 38 / 0.15); }
+        }
         /* M04-T06: thẻ có món vừa bị phục vụ sửa số lượng hoặc hủy */
         .kds-card-changed { box-shadow: 0 0 0 3px rgb(245 158 11); animation: kds-changed 1.4s ease-in-out infinite; }
         @keyframes kds-changed {

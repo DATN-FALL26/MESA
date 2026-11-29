@@ -15,6 +15,15 @@
     };
     $waiter = $order->creator ?? $session?->openedByUser;
     $orderCode = $order->created_at->format('Ymd').'-'.str_pad((string) $order->id, 4, '0', STR_PAD_LEFT);
+    // Món phải nấu: mỗi bát 1 tờ phiếu riêng; nước / quẩy: gộp 1 tờ.
+    $slips = \App\Services\Kitchen\KitchenTicketPrinter::slipsFor($ticket);
+    // Ghi chú khi mở bàn / cập nhật phiên; bỏ qua nếu trùng ghi chú đơn.
+    $sessionNote = trim((string) $session?->note);
+    $sessionNote = $sessionNote !== trim((string) $order->note) ? $sessionNote : '';
+    // Bấm "In lại phiếu" ở dòng 1 bát: chỉ in phiếu của bát đó.
+    if (($bowl ?? null) !== null) {
+        $slips = array_values(array_filter($slips, fn (array $slip): bool => $slip['bowl'] === $bowl));
+    }
 @endphp
 <!DOCTYPE html>
 <html lang="vi">
@@ -32,6 +41,7 @@
         .info { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
         .info p { margin: 2px 0; font-size: 12px; }
         .info span { color: #475569; }
+        .bowl { margin: -6px 0 8px; text-align: center; font-size: 15px; font-weight: 700; }
         .stamp { flex-shrink: 0; align-self: center; border: 2px solid #0f172a; padding: 4px 8px; font-size: 13px; font-weight: 700; letter-spacing: .04em; transform: rotate(-4deg); }
         table { width: 100%; margin-top: 10px; border-collapse: collapse; }
         th { font-size: 11px; font-weight: 500; color: #475569; text-align: left; padding: 4px 0; border-bottom: 1px solid #0f172a; }
@@ -52,16 +62,21 @@
             @page { size: 80mm auto; margin: 0; }
             body { background: #fff; }
             .page { padding: 0; }
-            .slip { box-shadow: none; }
+            .slip { box-shadow: none; break-after: page; page-break-after: always; }
+            .slip:last-of-type { break-after: auto; page-break-after: auto; }
             .actions { display: none; }
         }
     </style>
 </head>
 <body>
     <div class="page">
+        @foreach ($slips as $slip)
         <article class="slip">
             <p class="title">{{ $stationLabel }} {{ filled($tableCodes) ? $tableCodes : '· '.mb_strtoupper($order->takeawayLabel()) }}</p>
             <p class="code">Mã ĐH: {{ $orderCode }}</p>
+            @if ($slip['bowl'] !== null)
+                <p class="bowl">Bát {{ $slip['bowl'] }}/{{ $slip['bowls'] }}</p>
+            @endif
 
             <div class="info">
                 <div>
@@ -81,8 +96,9 @@
                     </tr>
                 </thead>
                 <tbody>
-                    @foreach ($ticket->items as $ticketItem)
+                    @foreach ($slip['lines'] as $line)
                         @php
+                            $ticketItem = $line['item'];
                             $orderItem = $ticketItem->orderItem;
                         @endphp
                         <tr>
@@ -100,12 +116,15 @@
                                     <div class="sub">Ghi chú: {{ $orderItem->note }}</div>
                                 @endif
                             </td>
-                            <td class="qty">{{ $ticketItem->sentQuantity() }}</td>
+                            <td class="qty">{{ $line['quantity'] }}</td>
                         </tr>
                     @endforeach
                 </tbody>
             </table>
 
+            @if (filled($sessionNote))
+                <p class="order-note">Ghi chú bàn: {{ $sessionNote }}</p>
+            @endif
             @if ($order->note)
                 <p class="order-note">Ghi chú đơn: {{ $order->note }}</p>
             @endif
@@ -117,6 +136,7 @@
                 @endif
             </p>
         </article>
+        @endforeach
 
         <div class="actions">
             <button type="button" class="primary" onclick="window.print()">In phiếu</button>

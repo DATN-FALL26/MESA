@@ -6,6 +6,8 @@
         'done' => ['title' => 'Hoàn thành', 'badge' => 'bg-emerald-800 text-white', 'empty' => 'Chưa có phiếu hoàn thành.'],
     ];
     $overdueSeconds = $overdueMinutes * 60;
+    // Chờ từ 3 phút: viền vàng; quá 5 phút: viền đỏ.
+    $warningSeconds = ($warningMinutes ?? \App\Http\Controllers\Kitchen\KitchenDisplayController::WARNING_MINUTES) * 60;
     $formatDuration = static function (int $seconds): string {
         $seconds = max(0, $seconds);
         $hours = intdiv($seconds, 3600);
@@ -42,19 +44,24 @@
                             ->join(', ');
                         $elapsedSeconds = (int) $ticket->fired_at->diffInSeconds(now());
                         $isOverdue = $columnKey !== 'done' && $elapsedSeconds >= $overdueSeconds;
+                        $isWarning = $columnKey !== 'done' && ! $isOverdue && $elapsedSeconds >= $warningSeconds;
+                        $timeRingClass = $isOverdue ? 'kds-card-overdue' : ($isWarning ? 'kds-card-warning' : '');
                         $startedAt = $ticket->items->pluck('started_at')->filter()->min() ?? $ticket->fired_at;
                         $isServedTicket = $columnKey === 'done'
                             && $ticket->items->every(fn ($ticketItem) => $ticketItem->orderItem->status === \App\Enums\OrderItemStatus::SERVED);
                         // M04-T06: món bị phục vụ sửa số lượng / hủy sau khi đã gửi bếp
                         $hasChange = $ticket->items->contains(fn ($ticketItem) => \App\Http\Controllers\Kitchen\KitchenDisplayController::isQuantityChanged($ticketItem));
                         $ticketCancelledItems = $cancelledItems->get($ticket->id, collect());
+                        // Ghi chú khi mở bàn / cập nhật phiên (vd. Ít cay, Ghế trẻ em); bỏ qua nếu trùng ghi chú đơn.
+                        $sessionNote = trim((string) $order->session?->note);
+                        $sessionNote = $sessionNote !== trim((string) $order->note) ? $sessionNote : '';
                         $changeRingClass = $hasChange || $ticketCancelledItems->isNotEmpty() ? 'kds-card-changed' : '';
                     @endphp
 
                     {{-- Cột Nước & Quẩy: thẻ gọn 1 dòng, bấm "Xong" là hoàn thành --}}
                     @if ($columnKey === 'quick')
                         <article data-ticket-id="{{ $ticket->id }}"
-                                 class="flex items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 shadow-sm ring-1 ring-slate-200 {{ $isOverdue ? 'kds-card-overdue' : '' }} {{ $changeRingClass }}">
+                                 class="flex items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 shadow-sm ring-1 ring-slate-200 {{ $timeRingClass }} {{ $changeRingClass }}">
                             <div class="min-w-0">
                                 <p class="flex flex-wrap items-center gap-x-2 text-sm font-bold text-slate-900">
                                     {{ filled($tableCodes) ? 'Bàn '.$tableCodes : $order->takeawayLabel() }}
@@ -74,6 +81,12 @@
                                         <span class="whitespace-nowrap text-red-700"><span class="line-through">{{ $cancelledItem->orderItem->item_name_snapshot }}</span> Đã hủy</span>
                                     @endforeach
                                 </p>
+                                @foreach ($ticket->items->filter(fn ($ticketItem) => filled($ticketItem->orderItem->note)) as $notedItem)
+                                    <p class="text-xs font-medium text-red-700">{{ $notedItem->orderItem->item_name_snapshot }}: {{ $notedItem->orderItem->note }}</p>
+                                @endforeach
+                                @if (filled($sessionNote) || filled($order->note))
+                                    <p class="text-xs text-amber-800">{{ collect([$sessionNote, $order->note])->filter()->join(' · ') }}</p>
+                                @endif
                             </div>
                             <form method="POST" action="{{ route('kitchen.tickets.advance', $ticket) }}" data-kds-action class="shrink-0">
                                 @csrf
@@ -85,7 +98,7 @@
                     @endif
 
                     <article data-ticket-id="{{ $ticket->id }}"
-                             class="rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-200 transition-opacity {{ $isOverdue ? 'kds-card-overdue' : '' }} {{ $isServedTicket ? 'opacity-50' : '' }} {{ $columnKey !== 'done' ? $changeRingClass : '' }}">
+                             class="rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-200 transition-opacity {{ $timeRingClass }} {{ $isServedTicket ? 'opacity-50' : '' }} {{ $columnKey !== 'done' ? $changeRingClass : '' }}">
                         <div class="flex items-start justify-between gap-2">
                             <div>
                                 <p class="text-base font-bold leading-tight text-slate-900">
@@ -126,6 +139,9 @@
                             @endif
                         </div>
 
+                        @if (filled($sessionNote))
+                            <p class="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900">Ghi chú bàn: {{ $sessionNote }}</p>
+                        @endif
                         @if ($order->note)
                             <p class="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900">Ghi chú đơn: {{ $order->note }}</p>
                         @endif
@@ -169,34 +185,51 @@
                         {{-- INV-17: trạng thái in phiếu trả món (in sau khi bếp bấm Hoàn thành) --}}
                         @if ($columnKey === 'done')
                             @php
-                                $printJob = $printJobs->get($ticket->id);
-                                $printStatus = match (true) {
-                                    $printJob === null => 'missing',
-                                    $printJob->status === \App\Enums\PrintJobStatus::PRINTED => 'printed',
-                                    default => 'failed',
-                                };
+                                // Món phải nấu: mỗi bát 1 phiếu in → mỗi bát 1 dòng trạng thái + nút "In lại phiếu" riêng.
+                                $slips = \App\Services\Kitchen\KitchenTicketPrinter::slipsFor($ticket);
+                                $printRows = count($slips) > 1 ? $slips : [['bowl' => null, 'bowls' => null, 'lines' => []]];
+                                $ticketBowlJobs = ($bowlPrintJobs ?? collect())->get($ticket->id, collect());
                             @endphp
-                            <div data-print-status="{{ $printStatus }}"
-                                 class="mt-2 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px] {{ $printStatus === 'printed' ? 'bg-slate-50 text-slate-600' : 'bg-red-50 text-red-800 ring-1 ring-red-200' }}">
-                                <span class="font-medium">
-                                    @if ($printStatus === 'printed')
-                                        <span class="text-emerald-600" aria-hidden="true">●</span>
-                                        {{ $printJob->retry_count > 0 ? 'Đã in lại' : 'Đã in tự động' }} lúc {{ $printJob->printed_at->format('H:i') }}
-                                    @elseif ($printStatus === 'failed')
-                                        ⚠ Máy in lỗi / mất kết nối – chưa in được phiếu
-                                    @else
-                                        ⚠ Chưa in được phiếu – chi nhánh chưa có máy in bếp
+                            @foreach ($printRows as $printRow)
+                                @php
+                                    $printJob = $printRow['bowl'] !== null
+                                        ? ($ticketBowlJobs->get($printRow['bowl']) ?? $ticketBowlJobs->get(0) ?? $printJobs->get($ticket->id))
+                                        : $printJobs->get($ticket->id);
+                                    $printStatus = match (true) {
+                                        $printJob === null => 'missing',
+                                        $printJob->status === \App\Enums\PrintJobStatus::PRINTED => 'printed',
+                                        default => 'failed',
+                                    };
+                                @endphp
+                                <div data-print-status="{{ $printStatus }}" @if ($printRow['bowl'] !== null) data-print-bowl="{{ $printRow['bowl'] }}" @endif
+                                     class="mt-2 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px] {{ $printStatus === 'printed' ? 'bg-slate-50 text-slate-600' : 'bg-red-50 text-red-800 ring-1 ring-red-200' }}">
+                                    <span class="font-medium">
+                                        @if ($printRow['bowl'] !== null)
+                                            <span class="font-bold text-slate-900">Bát {{ $printRow['bowl'] }}/{{ $printRow['bowls'] }}</span>
+                                            <span class="text-slate-500">· {{ $printRow['lines'][0]['item']->orderItem->item_name_snapshot }} ·</span>
+                                        @endif
+                                        @if ($printStatus === 'printed')
+                                            <span class="text-emerald-600" aria-hidden="true">●</span>
+                                            {{ $printJob->retry_count > 0 ? 'Đã in lại' : 'Đã in tự động' }} lúc {{ $printJob->printed_at->format('H:i') }}
+                                        @elseif ($printStatus === 'failed')
+                                            ⚠ Máy in lỗi / mất kết nối – chưa in được phiếu
+                                        @else
+                                            ⚠ Chưa in được phiếu – chi nhánh chưa có máy in bếp
+                                        @endif
+                                    </span>
+                                    @if (auth()->user()->hasPermission('kitchen.print'))
+                                        <form method="POST" action="{{ route('kitchen.tickets.print', $ticket) }}" target="_blank">
+                                            @csrf
+                                            @if ($printRow['bowl'] !== null)
+                                                <input type="hidden" name="bowl" value="{{ $printRow['bowl'] }}">
+                                            @endif
+                                            <x-button type="submit" :variant="$printStatus === 'printed' ? 'outline' : 'danger'" size="xs" class="shrink-0">
+                                                In lại phiếu
+                                            </x-button>
+                                        </form>
                                     @endif
-                                </span>
-                                @if (auth()->user()->hasPermission('kitchen.print'))
-                                    <form method="POST" action="{{ route('kitchen.tickets.print', $ticket) }}" target="_blank">
-                                        @csrf
-                                        <x-button type="submit" :variant="$printStatus === 'printed' ? 'outline' : 'danger'" size="xs" class="shrink-0">
-                                            In lại phiếu
-                                        </x-button>
-                                    </form>
-                                @endif
-                            </div>
+                                </div>
+                            @endforeach
                         @endif
 
                         @if ($columnKey === 'done')
@@ -216,6 +249,16 @@
                                     Đã báo phục vụ – đang chờ mang món ra bàn
                                 </p>
                             @endif
+                        @elseif ($columnKey === 'preparing' && ($unpaidOrders ?? collect())->has($order->id))
+                            {{-- Món phải nấu: order thanh toán đủ mới được bấm "Hoàn thành". --}}
+                            <div class="mt-2.5">
+                                <p class="mb-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-800">
+                                    Chưa thanh toán đủ · còn {{ number_format($unpaidOrders[$order->id], 0, ',', '.') }}đ
+                                </p>
+                                <x-button type="button" variant="outline" size="md" class="w-full font-bold" disabled>
+                                    Chờ thanh toán
+                                </x-button>
+                            </div>
                         @else
                             <form method="POST" action="{{ route('kitchen.tickets.advance', $ticket) }}" data-kds-action class="mt-2.5">
                                 @csrf

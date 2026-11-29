@@ -10,6 +10,7 @@ use App\Enums\StationCode;
 use App\Enums\TicketStatus;
 use App\Helpers\ConstantHelper;
 use App\Models\KitchenTicket;
+use App\Models\KitchenTicketItem;
 use App\Models\PrintJob;
 use App\Models\User;
 use Database\Seeders\ReferenceSeeder;
@@ -141,6 +142,67 @@ class KitchenTicketPrintTest extends TestCase
             ->assertDontSee('PHIẾU BẾP');
     }
 
+    public function test_each_bowl_is_printed_on_its_own_slip(): void
+    {
+        $branch = $this->createBranch('PRN01');
+        $this->createStation($branch, StationCode::PHO, printerIsActive: true);
+        $order = $this->createSentOrder($branch, 'D06', [['Phở chín', StationCode::PHO], ['Phở tái', StationCode::PHO]]);
+        $order->items()->where('item_name_snapshot', 'Phở chín')->sole()->update(['quantity' => 2]);
+        KitchenTicketItem::query()
+            ->whereIn('order_item_id', $order->items()->where('item_name_snapshot', 'Phở chín')->pluck('id'))
+            ->update(['sent_quantity' => 2, 'notified_quantity' => 2]);
+        $ticket = KitchenTicket::query()->where('order_id', $order->id)->sole();
+        $kitchenUser = $this->createUserWithRole(ConstantHelper::ROLE_KITCHEN, $branch);
+
+        $this->completeTicket($ticket, $kitchenUser);
+
+        $this->assertSame(3, PrintJob::query()->where('ref_id', $ticket->id)->sole()->payload['slip_count']);
+
+        $response = $this->actingAs($kitchenUser)
+            ->post(route('kitchen.tickets.print', $ticket))
+            ->assertOk()
+            ->assertSeeInOrder(['Bát 1/3', 'Phở chín', 'Bát 2/3', 'Phở chín', 'Bát 3/3', 'Phở tái']);
+
+        $this->assertSame(3, substr_count($response->getContent(), '<article class="slip">'));
+        $this->assertSame(0, substr_count($response->getContent(), '<td class="qty">2</td>'));
+
+        // Màn bếp: thẻ đã xong có 1 dòng in cho mỗi bát, mỗi dòng có nút "In lại phiếu" riêng.
+        $board = $this->actingAs($kitchenUser)->get(route('kitchen.board'))->assertOk();
+        $board->assertSeeInOrder(['Bát 1/3', 'Phở chín', 'In lại phiếu', 'Bát 2/3', 'Phở chín', 'In lại phiếu', 'Bát 3/3', 'Phở tái', 'In lại phiếu']);
+        $this->assertSame(3, substr_count($board->getContent(), 'data-print-bowl='));
+
+        // In lại bát 2: chỉ ra 1 phiếu, của bát 2.
+        $single = $this->actingAs($kitchenUser)
+            ->post(route('kitchen.tickets.print', $ticket), ['bowl' => 2])
+            ->assertOk()
+            ->assertSee('Bát 2/3')
+            ->assertDontSee('Bát 1/3')
+            ->assertDontSee('Bát 3/3');
+        $this->assertSame(1, substr_count($single->getContent(), '<article class="slip">'));
+        $this->assertSame(2, PrintJob::query()->where('ref_id', $ticket->id)->latest('id')->first()->payload['bowl']);
+    }
+
+    public function test_drinks_are_printed_on_one_slip(): void
+    {
+        $branch = $this->createBranch('PRN01');
+        $this->createStation($branch, StationCode::DRINK, printerIsActive: true);
+        $order = $this->createSentOrder($branch, 'D07', [['Trà đá', StationCode::DRINK]]);
+        $order->items()->sole()->update(['quantity' => 3]);
+        KitchenTicketItem::query()->where('order_item_id', $order->items()->sole()->id)->update(['sent_quantity' => 3, 'notified_quantity' => 3]);
+        $ticket = KitchenTicket::query()->where('order_id', $order->id)->sole();
+        $kitchenUser = $this->createUserWithRole(ConstantHelper::ROLE_KITCHEN, $branch);
+
+        $this->completeTicket($ticket, $kitchenUser, startCooking: false);
+
+        $response = $this->actingAs($kitchenUser)
+            ->post(route('kitchen.tickets.print', $ticket))
+            ->assertOk()
+            ->assertDontSee('Bát 1/');
+
+        $this->assertSame(1, substr_count($response->getContent(), '<article class="slip">'));
+        $this->assertStringContainsString('<td class="qty">3</td>', $response->getContent());
+    }
+
     public function test_kitchen_staff_can_reprint_a_completed_slip(): void
     {
         $branch = $this->createBranch('PRN01');
@@ -188,6 +250,7 @@ class KitchenTicketPrintTest extends TestCase
             $this->actingAs($kitchenUser)->patchJson(route('kitchen.tickets.advance', $ticket))->assertOk();
         }
 
+        $this->payOrderInFull($ticket->order);
         $this->actingAs($kitchenUser)->patchJson(route('kitchen.tickets.advance', $ticket))->assertOk();
     }
 }

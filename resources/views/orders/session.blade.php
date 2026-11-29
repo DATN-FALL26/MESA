@@ -335,7 +335,7 @@
                                         @endif
 
                                         @if ($canEditQuantity)
-                                            <form action="{{ route('orders.items.note', [$order->id, $orderItem->id]) }}" method="POST" data-order-ajax class="mt-3 space-y-2">
+                                            <form action="{{ route('orders.items.note', [$order->id, $orderItem->id]) }}" method="POST" data-order-ajax data-item-note class="mt-3 space-y-2">
                                                 @csrf
                                                 <label class="sr-only" for="note-{{ $orderItem->id }}">Ghi chú {{ $orderItem->item_name_snapshot }}</label>
                                                 <input id="note-{{ $orderItem->id }}" name="note" type="text" value="{{ $orderItem->note }}" placeholder="Ghi chú món..."
@@ -617,6 +617,39 @@
         }
     });
 
+    // Ghi chú món: tự lưu khi gõ xong (Enter / rời ô), và luôn lưu trước khi Gửi bếp / Cập nhật bếp / tăng giảm món,
+    // để ghi chú đang gõ dở không bị mất và bếp luôn nhận được.
+    const pendingNoteSaves = new Set();
+
+    function saveItemNote(noteForm) {
+        const input = noteForm.querySelector('input[name="note"]');
+        if (!input || input.value === input.defaultValue) return Promise.resolve();
+        input.defaultValue = input.value;
+
+        const request = fetch(noteForm.action, {
+            method: 'POST',
+            body: new FormData(noteForm),
+            credentials: 'same-origin',
+            headers: { 'Accept': 'text/html' }
+        })
+            .then((response) => { if (!response.ok) throw new Error('HTTP error: ' + response.status); })
+            .catch((error) => { console.error(error); alert('Không lưu được ghi chú món. Vui lòng thử lại.'); })
+            .finally(() => pendingNoteSaves.delete(request));
+
+        pendingNoteSaves.add(request);
+        return request;
+    }
+
+    async function flushItemNotes() {
+        document.querySelectorAll('#order-panel form[data-item-note]').forEach((noteForm) => saveItemNote(noteForm));
+        await Promise.all([...pendingNoteSaves]);
+    }
+
+    document.addEventListener('change', (event) => {
+        const noteForm = event.target.closest('form[data-item-note]');
+        if (noteForm && root.contains(noteForm)) saveItemNote(noteForm);
+    });
+
     document.addEventListener('submit', async (event) => {
         const form = event.target.closest('form[data-order-ajax]');
         if (!form || !root.contains(form)) return;
@@ -626,6 +659,7 @@
         const button = form.querySelector('button[type="submit"]');
         if (button) { button.disabled = true; button.classList.add('opacity-60', 'cursor-wait'); }
         try {
+            if (!form.hasAttribute('data-item-note')) await flushItemNotes();
             const response = await fetch(form.action, {
                 method: form.method || 'POST',
                 body: new FormData(form),

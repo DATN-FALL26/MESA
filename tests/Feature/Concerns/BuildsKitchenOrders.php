@@ -34,6 +34,7 @@ use App\Models\Station;
 use App\Models\User;
 use App\Models\UserRole;
 use App\Services\Kitchen\KitchenTicketDispatcher;
+use App\Services\Payment\OrderPaymentService;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 
@@ -185,5 +186,18 @@ trait BuildsKitchenOrders
         $order = $this->createSentOrder($branch, $tableCode, [[$itemName, $stationCode, $note]]);
 
         return KitchenTicket::query()->where('order_id', $order->id)->firstOrFail();
+    }
+
+    /**
+     * Thu đủ tiền mặt cho order: món phải nấu chỉ được "Hoàn thành" khi order đã thanh toán đủ.
+     */
+    private function payOrderInFull(Order $order, ?User $cashier = null): void
+    {
+        $payments = app(OrderPaymentService::class);
+        $remaining = $payments->summary($order->fresh())['remaining'];
+
+        if ($remaining > 0) {
+            $payments->payCash($order->fresh(), $remaining, $cashier ?? User::query()->firstOrFail());
+        }
     }
 }

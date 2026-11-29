@@ -8,6 +8,8 @@ use App\Enums\BatchStatus;
 use App\Enums\BranchStatus;
 use App\Enums\NotificationType;
 use App\Enums\OrderItemStatus;
+use App\Enums\OrderStatus;
+use App\Enums\SessionStatus;
 use App\Enums\StationCode;
 use App\Enums\TicketItemStatus;
 use App\Enums\TicketStatus;
@@ -27,6 +29,7 @@ use App\Models\Warehouse;
 use App\Services\Kitchen\KitchenDailyCheckinService;
 use App\Services\Kitchen\KitchenTicketDispatcher;
 use App\Services\Kitchen\KitchenTicketPrinter;
+use App\Services\Payment\OrderPaymentService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\JsonResponse;
@@ -52,11 +55,17 @@ class KitchenDisplayController extends Controller
     /**
      * Phiếu chờ lâu hơn số phút này sẽ được đánh dấu "Quá giờ".
      */
-    public const OVERDUE_MINUTES = 10;
+    public const OVERDUE_MINUTES = 5;
+
+    /**
+     * Phiếu chờ từ số phút này (chưa tới mức quá giờ) hiện viền vàng để bếp chú ý.
+     */
+    public const WARNING_MINUTES = 3;
 
     public function __construct(
         private KitchenTicketPrinter $printer,
         private KitchenDailyCheckinService $checkinService,
+        private OrderPaymentService $payments,
     ) {}
 
     public function index(Request $request): View
@@ -106,11 +115,14 @@ class KitchenDisplayController extends Controller
         return view('kitchen.index', [
             'columns' => $columns,
             'printJobs' => $this->printJobsFor($columns),
+            'bowlPrintJobs' => $this->printer->latestJobsByBowlFor($columns['done']->pluck('id')),
             'cancelledItems' => $this->cancelledItemsFor($columns),
+            'unpaidOrders' => $this->unpaidOrdersFor($columns),
             'phoBowlStats' => $this->phoBowlStats($filterBranchIds),
             'stationCode' => $stationCode,
             'stationCodes' => [StationCode::PHO, StationCode::SIDE],
             'overdueMinutes' => self::OVERDUE_MINUTES,
+            'warningMinutes' => self::WARNING_MINUTES,
             'needsDailyCheckin' => $needsDailyCheckin,
             'dailyIngredients' => $dailyIngredients,
             'branches' => $branches,
@@ -142,9 +154,12 @@ class KitchenDisplayController extends Controller
         return view('kitchen.partials.board', [
             'columns' => $columns,
             'printJobs' => $this->printJobsFor($columns),
+            'bowlPrintJobs' => $this->printer->latestJobsByBowlFor($columns['done']->pluck('id')),
             'cancelledItems' => $this->cancelledItemsFor($columns),
+            'unpaidOrders' => $this->unpaidOrdersFor($columns),
             'phoBowlStats' => $this->phoBowlStats($filterBranchIds),
             'overdueMinutes' => self::OVERDUE_MINUTES,
+            'warningMinutes' => self::WARNING_MINUTES,
         ]);
     }
 
@@ -185,6 +200,12 @@ class KitchenDisplayController extends Controller
 
         if ($nextStatus === null) {
             return $this->respond($request, 'Món này đã hoàn thành hoặc đã bị hủy.', false);
+        }
+
+        if ($nextStatus === TicketItemStatus::READY
+            && ! KitchenTicketDispatcher::isReadyMade($kitchenTicketItem->orderItem)
+            && ($remaining = $this->remainingToPay($ticket)) > 0) {
+            return $this->respond($request, $this->unpaidMessage($remaining), false);
         }
 
         DB::transaction(function () use ($request, $ticket, $kitchenTicketItem, $nextStatus): void {
@@ -237,6 +258,13 @@ class KitchenDisplayController extends Controller
             ? TicketItemStatus::PREPARING
             : TicketItemStatus::READY;
 
+        // Món phải nấu: vẫn được "Bắt đầu nấu", nhưng order phải thanh toán đủ mới được "Hoàn thành".
+        if ($targetStatus === TicketItemStatus::READY
+            && ! $this->isReadyMadeTicketItems($items)
+            && ($remaining = $this->remainingToPay($kitchenTicket)) > 0) {
+            return $this->respond($request, $this->unpaidMessage($remaining), false);
+        }
+
         DB::transaction(function () use ($request, $kitchenTicket, $items, $targetStatus): void {
             foreach ($items as $item) {
                 if ($item->status !== $targetStatus) {
@@ -260,8 +288,6 @@ class KitchenDisplayController extends Controller
         $this->abortUnlessBranchAccessible($branchIds, (int) $kitchenTicket->branch_id);
         abort_unless($kitchenTicket->status === TicketStatus::READY, 422, 'Phiếu chưa hoàn thành nên chưa in được.');
 
-        $printJob = $this->printer->reprint($kitchenTicket);
-
         $kitchenTicket->load([
             'station.printer',
             'order.creator',
@@ -273,9 +299,17 @@ class KitchenDisplayController extends Controller
                 ->with(['orderItem.modifiers', 'orderItem.menuItem']),
         ]);
 
+        // Món phải nấu in mỗi bát 1 phiếu: bấm "In lại phiếu" ở dòng bát nào thì chỉ in phiếu của bát đó.
+        $slipCount = count(KitchenTicketPrinter::slipsFor($kitchenTicket));
+        $bowl = $request->integer('bowl') ?: null;
+        $bowl = $bowl !== null && $slipCount > 1 && $bowl >= 1 && $bowl <= $slipCount ? $bowl : null;
+
+        $printJob = $this->printer->reprint($kitchenTicket, $bowl);
+
         return view('kitchen.print-ticket', [
             'ticket' => $kitchenTicket,
             'printJob' => $printJob,
+            'bowl' => $bowl,
         ]);
     }
 
@@ -313,6 +347,7 @@ class KitchenDisplayController extends Controller
                     ->where('status', TicketStatus::READY)
                     ->where('ready_at', '>=', today())))
             ->when($branchIds !== null, fn (Builder $query) => $query->whereIn('branch_id', $branchIds))
+            ->tap(fn (Builder $query) => $this->onlyActiveOrders($query))
             ->when($stationCode !== null, fn (Builder $query) => $query->whereHas(
                 'station',
                 fn (Builder $stationQuery) => $stationQuery->where('station_code', $stationCode)
@@ -439,6 +474,7 @@ class KitchenDisplayController extends Controller
 
         return [
             'pending' => (int) $phoItems()
+                ->whereHas('ticket', fn (Builder $ticketQuery) => $this->onlyActiveOrders($ticketQuery))
                 ->whereIn(ConstantHelper::TABLE_KITCHEN_TICKET_ITEMS.'.status', [
                     TicketItemStatus::NEW, TicketItemStatus::SCHEDULED, TicketItemStatus::PREPARING,
                 ])
@@ -448,6 +484,19 @@ class KitchenDisplayController extends Controller
                 ->where(ConstantHelper::TABLE_KITCHEN_TICKET_ITEMS.'.ready_at', '>=', today())
                 ->sum(DB::raw('COALESCE('.ConstantHelper::TABLE_KITCHEN_TICKET_ITEMS.'.sent_quantity, '.ConstantHelper::TABLE_ORDER_ITEMS.'.quantity)')),
         ];
+    }
+
+    /**
+     * Chỉ lấy phiếu của order còn phục vụ: bàn đã đóng phiên, order đã hoàn tất / đã hủy thì ẩn khỏi màn bếp.
+     * Đơn mang về không có phiên bàn nên vẫn hiện cho tới khi hoàn tất.
+     */
+    private function onlyActiveOrders(Builder $ticketQuery): Builder
+    {
+        return $ticketQuery->whereHas('order', fn (Builder $orderQuery) => $orderQuery
+            ->whereNotIn('status', [OrderStatus::COMPLETED, OrderStatus::CANCELLED])
+            ->where(fn (Builder $sessionScope) => $sessionScope
+                ->whereNull('session_id')
+                ->orWhereHas('session', fn (Builder $sessionQuery) => $sessionQuery->where('status', SessionStatus::OPEN))));
     }
 
     private function selectedStationCode(Request $request): ?StationCode
@@ -610,6 +659,35 @@ class KitchenDisplayController extends Controller
             'expires_at' => now()->addHours(2),
             'created_at' => now(),
         ]);
+    }
+
+    /**
+     * Số tiền order của phiếu còn phải trả (0 = đã thanh toán đủ).
+     */
+    private function remainingToPay(KitchenTicket $ticket): int
+    {
+        $order = $ticket->order;
+
+        return $order === null ? 0 : (int) $this->payments->summary($order)['remaining'];
+    }
+
+    private function unpaidMessage(int $remaining): string
+    {
+        return sprintf('Order chưa thanh toán đủ (còn %sđ). Thanh toán xong mới bấm Hoàn thành được.', number_format($remaining, 0, ',', '.'));
+    }
+
+    /**
+     * Phiếu món phải nấu đang ở cột "Đang nấu" mà order chưa thanh toán đủ: order_id => số tiền còn thiếu.
+     *
+     * @param  array{new: Collection<int, KitchenTicket>, preparing: Collection<int, KitchenTicket>, quick: Collection<int, KitchenTicket>, done: Collection<int, KitchenTicket>}  $columns
+     * @return SupportCollection<int, int>
+     */
+    private function unpaidOrdersFor(array $columns): SupportCollection
+    {
+        return $columns['preparing']
+            ->unique('order_id')
+            ->mapWithKeys(fn (KitchenTicket $ticket): array => [(int) $ticket->order_id => $this->remainingToPay($ticket)])
+            ->filter(fn (int $remaining): bool => $remaining > 0);
     }
 
     private function respond(Request $request, string $message, bool $success = true): RedirectResponse|JsonResponse

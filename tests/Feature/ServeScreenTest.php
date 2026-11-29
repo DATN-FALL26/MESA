@@ -120,6 +120,8 @@ class ServeScreenTest extends TestCase
 
     private function finishAllTicketsOf(Order $order, User $kitchenUser): void
     {
+        $this->payOrderInFull($order);
+
         KitchenTicket::query()->where('order_id', $order->id)->each(function (KitchenTicket $ticket) use ($kitchenUser): void {
             // Phở cần 2 lần bấm (Bắt đầu nấu, Hoàn thành); nước / quẩy vào thẳng Đang nấu nên chỉ cần 1 lần.
             while ($ticket->fresh()->status !== TicketStatus::READY) {

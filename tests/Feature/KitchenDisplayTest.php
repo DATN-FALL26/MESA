@@ -81,6 +81,7 @@ class KitchenDisplayTest extends TestCase
             ->assertSee('data-pending="3" data-done="0"', false);
 
         $this->actingAs($kitchenUser)->patchJson(route('kitchen.tickets.advance', $phoTicket))->assertOk();
+        $this->payOrderInFull($phoTicket->order);
         $this->actingAs($kitchenUser)->patchJson(route('kitchen.tickets.advance', $phoTicket))->assertOk();
 
         $this->actingAs($kitchenUser)
@@ -207,6 +208,7 @@ class KitchenDisplayTest extends TestCase
         $this->assertSame(TicketStatus::PREPARING, $ticket->fresh()->status);
         $this->assertSame(BatchStatus::COOKING, $ticket->batch->fresh()->status);
 
+        $this->payOrderInFull($ticket->order);
         $this->actingAs($kitchenUser)
             ->patchJson(route('kitchen.ticket-items.advance', $ticketItem))
             ->assertOk();
@@ -253,6 +255,7 @@ class KitchenDisplayTest extends TestCase
             ->assertOk()
             ->assertSeeInOrder(['Đang nấu', 'Phở bò tái', 'Hoàn thành']);
 
+        $this->payOrderInFull($ticket->order);
         $this->actingAs($kitchenUser)->patchJson(route('kitchen.tickets.advance', $ticket))->assertOk();
         $this->assertSame(TicketStatus::READY, $ticket->fresh()->status);
 
@@ -303,5 +306,66 @@ class KitchenDisplayTest extends TestCase
     {
         $ticketItem->orderItem->update(['status' => OrderItemStatus::CANCELLED, 'cancelled_at' => now()]);
         $ticketItem->update(['status' => TicketItemStatus::CANCELLED]);
+    }
+
+    public function test_tickets_of_closed_sessions_disappear_from_kitchen(): void
+    {
+        $branch = $this->createBranch('KDS01');
+        $closedOrder = $this->createSentOrder($branch, 'B01', [['Phở bò chín', StationCode::PHO]]);
+        $this->createSentOrder($branch, 'B02', [['Phở bò tái', StationCode::PHO]]);
+        $closedOrder->session->update(['status' => \App\Enums\SessionStatus::CLOSED, 'closed_at' => now()]);
+        $kitchenUser = $this->createUserWithRole(ConstantHelper::ROLE_KITCHEN, $branch);
+
+        $this->actingAs($kitchenUser)
+            ->get(route('kitchen.board'))
+            ->assertOk()
+            ->assertDontSee('Phở bò chín')
+            ->assertSee('Phở bò tái')
+            ->assertSee('data-pending="1"', false);
+    }
+
+    public function test_kitchen_sees_table_note_order_note_and_item_notes(): void
+    {
+        $branch = $this->createBranch('KDS01');
+        $order = $this->createSentOrder($branch, 'B01', [
+            ['Phở bò tái', StationCode::PHO, 'ít hành'],
+            ['Trà đá', StationCode::DRINK, 'không đá'],
+        ]);
+        $order->session->update(['note' => 'Ít cay, ghế trẻ em']);
+        $order->update(['note' => 'Ưu tiên ra món']);
+        $kitchenUser = $this->createUserWithRole(ConstantHelper::ROLE_KITCHEN, $branch);
+
+        $this->actingAs($kitchenUser)
+            ->get(route('kitchen.board'))
+            ->assertOk()
+            ->assertSee('Ghi chú bàn: Ít cay, ghế trẻ em')
+            ->assertSee('Ghi chú đơn: Ưu tiên ra món')
+            ->assertSee('ít hành')
+            ->assertSee('Trà đá: không đá');
+    }
+
+    public function test_ticket_border_turns_yellow_after_3_minutes_and_red_after_5_minutes(): void
+    {
+        $this->travelTo(today()->setTime(10, 0));
+
+        $branch = $this->createBranch('KDS01');
+        $this->createTicket($branch, 'B01', 'Phở bò tái', StationCode::PHO);
+        $kitchenUser = $this->createUserWithRole(ConstantHelper::ROLE_KITCHEN, $branch);
+
+        $this->travel(2)->minutes();
+        $this->actingAs($kitchenUser)->get(route('kitchen.board'))->assertOk()
+            ->assertDontSee('kds-card-warning')
+            ->assertDontSee('kds-card-overdue');
+
+        $this->travel(2)->minutes();
+        $this->actingAs($kitchenUser)->get(route('kitchen.board'))->assertOk()
+            ->assertSee('kds-card-warning')
+            ->assertDontSee('kds-card-overdue');
+
+        $this->travel(2)->minutes();
+        $this->actingAs($kitchenUser)->get(route('kitchen.board'))->assertOk()
+            ->assertSee('kds-card-overdue')
+            ->assertDontSee('kds-card-warning')
+            ->assertSee('Quá 5 phút');
     }
 }
