@@ -104,228 +104,347 @@ class DashboardController extends Controller
         }
 
         $filter = $request->input('filter', 'week');
-        if (!in_array($filter, ['week', 'month', 'year'], true)) {
+        if (!in_array($filter, ['day', 'week', 'month', 'year'], true)) {
             $filter = 'week';
         }
 
         $branches = $this->selectableBranches($user);
-        $doanhThu = 0;
-        $tongDon = 0;
-        $soBatPhoDaBan = 0;
-        $monBanChay = null;
-        $monItOrder = null;
-        $chartLabels = [];
-        $chartData = [];
+        [$fromAt, $toAt, $periodLabel] = $this->periodRange($filter);
+        $todayFrom = Carbon::today()->startOfDay();
+        $todayTo = Carbon::today()->endOfDay();
+
+        // Thẻ "hôm nay": doanh thu = tiền đã thu thành công (không tính order chưa trả, QR lỗi / đang chờ).
+        $doanhThu = $this->paidRevenue($branchId, $todayFrom, $todayTo);
+        $tongDon = $this->validOrders($branchId, $todayFrom, $todayTo)->count();
+        $soBatPhoDaBan = $this->phoBowlsSold($branchId, $todayFrom, $todayTo);
+
+        // Món bán chạy nhất / bán ít nhất theo khoảng thời gian đang lọc (bỏ món đã hủy, có % đóng góp doanh thu).
+        $itemRanking = $this->itemRanking($branchId, $fromAt, $toAt);
+        $topItems = $itemRanking->where('qty', '>', 0)->sortByDesc('qty')->take(5)->values();
+        // Bán ít nhất: xét cả món đang bán chưa bán được phần nào (0 phần).
+        $leastItems = $itemRanking->where('is_active', true)->sortBy([['qty', 'asc'], ['name', 'asc']])->take(5)->values();
+
+        $monBanChay = $topItems->isNotEmpty()
+            ? (object) ['dish' => (object) ['name' => $topItems->first()['name']], 'total_qty' => $topItems->first()['qty']]
+            : null;
+        $monItOrder = $leastItems->isNotEmpty()
+            ? (object) ['dish' => (object) ['name' => $leastItems->first()['name']], 'total_qty' => $leastItems->first()['qty']]
+            : null;
+
+        [$chartLabels, $chartData] = $this->revenueChart($branchId, $filter);
+
+        // Giờ cao điểm: số đơn + doanh thu đã thu theo từng giờ trong khoảng đang lọc.
+        $hourly = $this->hourlyStats($branchId, $fromAt, $toAt);
+        $peakHour = $this->peakHour($hourly);
+
+        $paymentStats = $this->paymentBreakdown($branchId, $fromAt, $toAt);
+
         $donHangs = collect();
-        $paymentStats = ['cash' => 0, 'transfer' => 0];
-
-        $hasBranchOnOrders = Schema::hasTable('orders') && Schema::hasColumn('orders', 'branch_id');
-        $amountCol = $this->resolveOrderAmountColumn();
-
         if (Schema::hasTable('orders')) {
-            $todayQuery = DB::table('orders')->whereDate('orders.created_at', Carbon::today());
-            if ($hasBranchOnOrders) {
-                $todayQuery->where('orders.branch_id', $branchId);
-            }
-            $this->applyValidOrderScope($todayQuery, 'orders.status');
-
-            $tongDon = (int) ((clone $todayQuery)->count() ?? 0);
-            if ($amountCol) {
-                $doanhThu = (float) ((clone $todayQuery)->sum('orders.' . $amountCol) ?? 0);
-            }
-        }
-
-        if (Schema::hasTable('order_items') && Schema::hasTable('menu_items')) {
-            $qtyCol = Schema::hasColumn('order_items', 'quantity') ? 'order_items.quantity' : '1';
-            $hasOrderItemsCreatedAt = Schema::hasColumn('order_items', 'created_at');
-            $hasOrdersTable = Schema::hasTable('orders') && Schema::hasColumn('order_items', 'order_id');
-
-            $phoQuery = DB::table('order_items')
-                ->join('menu_items', 'order_items.menu_item_id', '=', 'menu_items.id')
-                ->where(function ($q) {
-                    $q->whereRaw('LOWER(menu_items.name) LIKE ?', ['%phở%'])
-                        ->orWhereRaw('LOWER(menu_items.name) LIKE ?', ['%pho%']);
-                });
-
-            if ($hasOrdersTable) {
-                $phoQuery->join('orders', 'order_items.order_id', '=', 'orders.id');
-                $this->applyValidOrderScope($phoQuery, 'orders.status');
-                if ($hasBranchOnOrders) {
-                    $phoQuery->where('orders.branch_id', $branchId);
-                }
-                if ($hasOrderItemsCreatedAt) {
-                    $phoQuery->whereDate('order_items.created_at', Carbon::today());
-                } elseif (Schema::hasColumn('orders', 'created_at')) {
-                    $phoQuery->whereDate('orders.created_at', Carbon::today());
-                }
-            } else {
-                if (Schema::hasColumn('order_items', 'branch_id')) {
-                    $phoQuery->where('order_items.branch_id', $branchId);
-                }
-                if ($hasOrderItemsCreatedAt) {
-                    $phoQuery->whereDate('order_items.created_at', Carbon::today());
-                }
-            }
-
-            $soBatPhoDaBan = (int) ($phoQuery->sum(DB::raw($qtyCol)) ?? 0);
-        }
-
-        if (Schema::hasTable('order_items') && Schema::hasTable('menu_items')) {
-            $itemQuery = DB::table('order_items')
-                ->join('menu_items', 'order_items.menu_item_id', '=', 'menu_items.id');
-
-            if (Schema::hasColumn('order_items', 'order_id') && Schema::hasTable('orders')) {
-                $itemQuery->join('orders', 'order_items.order_id', '=', 'orders.id');
-                $this->applyValidOrderScope($itemQuery, 'orders.status');
-                if ($hasBranchOnOrders) {
-                    $itemQuery->where('orders.branch_id', $branchId);
-                }
-            } elseif (Schema::hasColumn('order_items', 'branch_id')) {
-                $itemQuery->where('order_items.branch_id', $branchId);
-            }
-
-            $qtyCol = Schema::hasColumn('order_items', 'quantity') ? 'order_items.quantity' : '1';
-
-            $topItems = $itemQuery
-                ->select(
-                    'menu_items.id',
-                    'menu_items.name',
-                    DB::raw("SUM($qtyCol) as total_qty")
-                )
-                ->groupBy('menu_items.id', 'menu_items.name')
-                ->orderByDesc('total_qty')
+            $donHangs = DB::table('orders')
+                ->where('orders.branch_id', $branchId)
+                ->orderByDesc('orders.created_at')
+                ->limit(5)
                 ->get();
-
-            if ($topItems->isNotEmpty()) {
-                $firstItem = $topItems->first();
-                $lastItem = $topItems->last();
-
-                $monBanChay = (object) [
-                    'dish' => (object) ['name' => $firstItem->name],
-                    'total_qty' => (int) $firstItem->total_qty,
-                ];
-
-                $monItOrder = (object) [
-                    'dish' => (object) ['name' => $lastItem->name],
-                    'total_qty' => (int) $lastItem->total_qty,
-                ];
-            }
         }
 
-        if ($filter === 'year') {
-            $year = Carbon::now()->year;
-            for ($m = 1; $m <= 12; $m++) {
-                $chartLabels[] = 'Tháng ' . $m;
-                $val = 0;
-
-                if (Schema::hasTable('orders') && $amountCol) {
-                    $q = DB::table('orders')
-                        ->whereYear('orders.created_at', $year)
-                        ->whereMonth('orders.created_at', $m);
-                    if ($hasBranchOnOrders) {
-                        $q->where('orders.branch_id', $branchId);
-                    }
-                    $this->applyValidOrderScope($q, 'orders.status');
-                    $val = (float) ($q->sum('orders.' . $amountCol) ?? 0);
-                }
-
-                $chartData[] = $val;
-            }
-        } elseif ($filter === 'month') {
-            $now = Carbon::now();
-            $year = $now->year;
-            $month = $now->month;
-            $daysInMonth = $now->daysInMonth;
-            $weekNum = 1;
-
-            for ($startDay = 1; $startDay <= $daysInMonth; $startDay += 7) {
-                $endDay = min($startDay + 6, $daysInMonth);
-                $chartLabels[] = 'Tuần ' . $weekNum;
-                $val = 0;
-
-                if (Schema::hasTable('orders') && $amountCol) {
-                    $startAt = Carbon::createFromDate($year, $month, $startDay)->startOfDay();
-                    $endAt = Carbon::createFromDate($year, $month, $endDay)->endOfDay();
-
-                    $q = DB::table('orders')
-                        ->whereBetween('orders.created_at', [$startAt, $endAt]);
-                    if ($hasBranchOnOrders) {
-                        $q->where('orders.branch_id', $branchId);
-                    }
-                    $this->applyValidOrderScope($q, 'orders.status');
-                    $val = (float) ($q->sum('orders.' . $amountCol) ?? 0);
-                }
-
-                $chartData[] = $val;
-                $weekNum++;
-            }
-        } else {
-            $dayNames = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ Nhật'];
-            $startOfWeek = Carbon::now()->startOfWeek(Carbon::MONDAY);
-
-            for ($i = 0; $i < 7; $i++) {
-                $date = (clone $startOfWeek)->addDays($i);
-                $chartLabels[] = $dayNames[$i];
-                $val = 0;
-
-                if (Schema::hasTable('orders') && $amountCol) {
-                    $q = DB::table('orders')->whereDate('orders.created_at', $date);
-                    if ($hasBranchOnOrders) {
-                        $q->where('orders.branch_id', $branchId);
-                    }
-                    $this->applyValidOrderScope($q, 'orders.status');
-                    $val = (float) ($q->sum('orders.' . $amountCol) ?? 0);
-                }
-
-                $chartData[] = $val;
-            }
-        }
-
-        if (Schema::hasTable('orders')) {
-            $orderQuery = DB::table('orders')->orderByDesc('orders.created_at')->limit(5);
-            if ($hasBranchOnOrders) {
-                $orderQuery->where('orders.branch_id', $branchId);
-            }
-            $donHangs = $orderQuery->get();
-        }
-
-        if (Schema::hasTable('payments')) {
-            $pq = DB::table('payments');
-            if (Schema::hasColumn('payments', 'branch_id')) {
-                $pq->where('payments.branch_id', $branchId);
-            }
-            $pAmountCol = Schema::hasColumn('payments', 'amount')
-                ? 'amount'
-                : (Schema::hasColumn('payments', 'total_amount') ? 'total_amount' : null);
-
-            if ($pAmountCol && Schema::hasColumn('payments', 'method')) {
-                $paymentStats['cash'] = (float) ((clone $pq)->where('payments.method', 'cash')->sum('payments.' . $pAmountCol) ?? 0);
-                $paymentStats['transfer'] = (float) ((clone $pq)->whereIn('payments.method', ['transfer', 'qr', 'banking'])->sum('payments.' . $pAmountCol) ?? 0);
-            }
-        } elseif (Schema::hasTable('orders') && Schema::hasColumn('orders', 'payment_method') && $amountCol) {
-            $oq = DB::table('orders');
-            if ($hasBranchOnOrders) {
-                $oq->where('orders.branch_id', $branchId);
-            }
-            $this->applyValidOrderScope($oq, 'orders.status');
-            $paymentStats['cash'] = (float) ((clone $oq)->where('orders.payment_method', 'cash')->sum('orders.' . $amountCol) ?? 0);
-            $paymentStats['transfer'] = (float) ((clone $oq)->whereIn('orders.payment_method', ['transfer', 'qr', 'banking'])->sum('orders.' . $amountCol) ?? 0);
-        }
+        // So sánh các chi nhánh (chỉ khi tài khoản xem được từ 2 chi nhánh trở lên).
+        $branchComparison = $branches->count() >= 2
+            ? $branches->map(fn (Branch $branch): array => $this->branchSummary($branch, $fromAt, $toAt))->values()
+            : collect();
 
         return view('admin.dashboard', compact(
             'branches',
             'branchId',
             'filter',
+            'periodLabel',
             'doanhThu',
             'tongDon',
             'soBatPhoDaBan',
             'monBanChay',
             'monItOrder',
+            'topItems',
+            'leastItems',
             'chartLabels',
             'chartData',
+            'hourly',
+            'peakHour',
             'donHangs',
-            'paymentStats'
+            'paymentStats',
+            'branchComparison'
         ));
+    }
+
+    /**
+     * API giờ cao điểm cho dashboard: số đơn và doanh thu đã thu theo từng giờ.
+     */
+    public function getHourlyTrafficStats(Request $request)
+    {
+        $branchId = $this->resolveBranchId($request, $this->currentUser($request));
+        abort_if($branchId === false, 422, 'Vui lòng chọn chi nhánh trước khi xem thống kê.');
+
+        $filter = in_array($request->input('filter'), ['day', 'week', 'month', 'year'], true) ? $request->input('filter') : 'day';
+        [$fromAt, $toAt, $periodLabel] = $this->periodRange($filter);
+        $hourly = $this->hourlyStats($branchId, $fromAt, $toAt);
+
+        return response()->json([
+            'status' => 'success',
+            'data' => [
+                'period' => $periodLabel,
+                'hours' => $hourly,
+                'peak' => $this->peakHour($hourly),
+            ],
+        ]);
+    }
+
+    /**
+     * Khoảng thời gian theo bộ lọc: hôm nay / tuần này / tháng này / năm nay.
+     *
+     * @return array{0: Carbon, 1: Carbon, 2: string}
+     */
+    private function periodRange(string $filter): array
+    {
+        $now = Carbon::now();
+
+        return match ($filter) {
+            'day' => [$now->copy()->startOfDay(), $now->copy()->endOfDay(), 'Hôm nay'],
+            'month' => [$now->copy()->startOfMonth(), $now->copy()->endOfMonth(), 'Tháng này'],
+            'year' => [$now->copy()->startOfYear(), $now->copy()->endOfYear(), 'Năm nay'],
+            default => [$now->copy()->startOfWeek(Carbon::MONDAY), $now->copy()->endOfWeek(Carbon::SUNDAY), 'Tuần này'],
+        };
+    }
+
+    /**
+     * Các khoản thanh toán thành công của chi nhánh trong khoảng thời gian (theo lúc trả tiền).
+     */
+    private function successPayments(int $branchId, Carbon $fromAt, Carbon $toAt)
+    {
+        return DB::table('payments')
+            ->join('orders', 'orders.id', '=', 'payments.order_id')
+            ->where('orders.branch_id', $branchId)
+            ->where('payments.status', 'success')
+            ->whereRaw('COALESCE(payments.paid_at, payments.created_at) BETWEEN ? AND ?', [$fromAt, $toAt]);
+    }
+
+    private function paidRevenue(int $branchId, Carbon $fromAt, Carbon $toAt): float
+    {
+        return (float) ($this->successPayments($branchId, $fromAt, $toAt)->sum('payments.amount') ?? 0);
+    }
+
+    /**
+     * Order hợp lệ (không phải nháp / đã hủy) tạo trong khoảng thời gian.
+     */
+    private function validOrders(int $branchId, Carbon $fromAt, Carbon $toAt)
+    {
+        return DB::table('orders')
+            ->where('orders.branch_id', $branchId)
+            ->whereNotIn('orders.status', ['draft', 'cancelled'])
+            ->whereBetween('orders.created_at', [$fromAt, $toAt]);
+    }
+
+    /**
+     * Món đã gọi thật (đã gửi bếp, không tính món chưa gửi / đã hủy) trong khoảng thời gian.
+     */
+    private function soldItems(int $branchId, Carbon $fromAt, Carbon $toAt)
+    {
+        return DB::table('order_items')
+            ->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->where('orders.branch_id', $branchId)
+            ->whereNotIn('orders.status', ['draft', 'cancelled'])
+            ->whereNotIn('order_items.status', ['pending', 'cancelled'])
+            ->whereBetween('order_items.created_at', [$fromAt, $toAt]);
+    }
+
+    private function phoBowlsSold(int $branchId, Carbon $fromAt, Carbon $toAt): int
+    {
+        return (int) ($this->soldItems($branchId, $fromAt, $toAt)
+            ->join('menu_items', 'menu_items.id', '=', 'order_items.menu_item_id')
+            ->where(fn ($query) => $query
+                ->whereRaw('LOWER(menu_items.name) LIKE ?', ['%phở%'])
+                ->orWhereRaw('LOWER(menu_items.name) LIKE ?', ['%pho%']))
+            ->sum('order_items.quantity') ?? 0);
+    }
+
+    /**
+     * Số phần bán, doanh thu và % đóng góp doanh thu của từng món (gồm cả món đang bán chưa bán được phần nào).
+     *
+     * @return \Illuminate\Support\Collection<int, array{id: int, name: string, qty: int, revenue: float, percent: float, is_active: bool}>
+     */
+    private function itemRanking(int $branchId, Carbon $fromAt, Carbon $toAt): \Illuminate\Support\Collection
+    {
+        $sold = $this->soldItems($branchId, $fromAt, $toAt)
+            ->groupBy('order_items.menu_item_id')
+            ->selectRaw('order_items.menu_item_id, SUM(order_items.quantity) as qty, SUM(order_items.line_total) as revenue, MAX(order_items.item_name_snapshot) as snapshot_name')
+            ->get()
+            ->keyBy('menu_item_id');
+
+        $totalRevenue = (float) $sold->sum('revenue');
+
+        $menuItems = DB::table('menu_items')
+            ->where(fn ($query) => $query
+                ->whereIn('id', $sold->keys()->all())
+                ->orWhere(fn ($active) => $active->where('is_active', true)->whereNull('deleted_at')))
+            ->get(['id', 'name', 'is_active', 'deleted_at']);
+
+        return $menuItems->map(function ($menuItem) use ($sold, $totalRevenue): array {
+            $row = $sold->get($menuItem->id);
+            $revenue = (float) ($row->revenue ?? 0);
+
+            return [
+                'id' => (int) $menuItem->id,
+                'name' => (string) ($menuItem->name ?: ($row->snapshot_name ?? 'Món #'.$menuItem->id)),
+                'qty' => (int) ($row->qty ?? 0),
+                'revenue' => $revenue,
+                'percent' => $totalRevenue > 0 ? round($revenue / $totalRevenue * 100, 1) : 0.0,
+                'is_active' => (bool) $menuItem->is_active && $menuItem->deleted_at === null,
+            ];
+        })->values();
+    }
+
+    /**
+     * Số đơn (theo giờ tạo order) và doanh thu đã thu (theo giờ trả tiền) cho từng giờ trong ngày.
+     *
+     * @return list<array{hour: int, label: string, orders: int, revenue: float}>
+     */
+    private function hourlyStats(int $branchId, Carbon $fromAt, Carbon $toAt): array
+    {
+        $orders = $this->validOrders($branchId, $fromAt, $toAt)
+            ->selectRaw('HOUR(orders.created_at) as hour_of_day, COUNT(*) as total')
+            ->groupBy('hour_of_day')
+            ->pluck('total', 'hour_of_day');
+
+        $revenue = $this->successPayments($branchId, $fromAt, $toAt)
+            ->selectRaw('HOUR(COALESCE(payments.paid_at, payments.created_at)) as hour_of_day, SUM(payments.amount) as total')
+            ->groupBy('hour_of_day')
+            ->pluck('total', 'hour_of_day');
+
+        $usedHours = $orders->keys()->merge($revenue->keys())->map(fn ($hour) => (int) $hour);
+        $firstHour = min(6, $usedHours->min() ?? 6);
+        $lastHour = max(22, $usedHours->max() ?? 22);
+
+        $rows = [];
+        for ($hour = $firstHour; $hour <= $lastHour; $hour++) {
+            $rows[] = [
+                'hour' => $hour,
+                'label' => $hour.'h',
+                'orders' => (int) ($orders[$hour] ?? 0),
+                'revenue' => (float) ($revenue[$hour] ?? 0),
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Giờ đông khách nhất (nhiều đơn nhất, hòa thì lấy giờ doanh thu cao hơn).
+     *
+     * @param  list<array{hour: int, label: string, orders: int, revenue: float}>  $hourly
+     * @return array{hour: int, label: string, orders: int, revenue: float}|null
+     */
+    private function peakHour(array $hourly): ?array
+    {
+        $peak = collect($hourly)
+            ->filter(fn (array $row): bool => $row['orders'] > 0 || $row['revenue'] > 0)
+            ->sortBy([['orders', 'desc'], ['revenue', 'desc']])
+            ->first();
+
+        if ($peak === null) {
+            return null;
+        }
+
+        $peak['label'] = $peak['hour'].'h–'.($peak['hour'] + 1).'h';
+
+        return $peak;
+    }
+
+    /**
+     * Biểu đồ doanh thu đã thu: theo giờ (ngày), theo ngày (tuần), theo tuần (tháng), theo tháng (năm).
+     *
+     * @return array{0: list<string>, 1: list<float>}
+     */
+    private function revenueChart(int $branchId, string $filter): array
+    {
+        $now = Carbon::now();
+        $buckets = [];
+
+        if ($filter === 'day') {
+            foreach ($this->hourlyStats($branchId, $now->copy()->startOfDay(), $now->copy()->endOfDay()) as $row) {
+                $buckets[] = [$row['label'], $row['revenue']];
+            }
+
+            return [array_column($buckets, 0), array_column($buckets, 1)];
+        }
+
+        if ($filter === 'year') {
+            for ($month = 1; $month <= 12; $month++) {
+                $start = Carbon::create($now->year, $month, 1)->startOfMonth();
+                $buckets[] = ['Tháng '.$month, $start, $start->copy()->endOfMonth()];
+            }
+        } elseif ($filter === 'month') {
+            $weekNumber = 1;
+            for ($startDay = 1; $startDay <= $now->daysInMonth; $startDay += 7) {
+                $start = Carbon::create($now->year, $now->month, $startDay)->startOfDay();
+                $end = Carbon::create($now->year, $now->month, min($startDay + 6, $now->daysInMonth))->endOfDay();
+                $buckets[] = ['Tuần '.$weekNumber++, $start, $end];
+            }
+        } else {
+            $dayNames = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ Nhật'];
+            $startOfWeek = $now->copy()->startOfWeek(Carbon::MONDAY);
+            foreach ($dayNames as $index => $dayName) {
+                $day = $startOfWeek->copy()->addDays($index);
+                $buckets[] = [$dayName, $day->copy()->startOfDay(), $day->copy()->endOfDay()];
+            }
+        }
+
+        return [
+            array_map(fn (array $bucket): string => $bucket[0], $buckets),
+            array_map(fn (array $bucket): float => $this->paidRevenue($branchId, $bucket[1], $bucket[2]), $buckets),
+        ];
+    }
+
+    /**
+     * Tiền mặt / chuyển khoản đã thu thành công trong khoảng thời gian.
+     *
+     * @return array{cash: float, transfer: float}
+     */
+    private function paymentBreakdown(int $branchId, Carbon $fromAt, Carbon $toAt): array
+    {
+        $byMethod = $this->successPayments($branchId, $fromAt, $toAt)
+            ->groupBy('payments.method')
+            ->selectRaw('payments.method, SUM(payments.amount) as total')
+            ->pluck('total', 'method');
+
+        $cash = (float) ($byMethod['cash'] ?? 0);
+
+        return [
+            'cash' => $cash,
+            'transfer' => (float) $byMethod->sum() - $cash,
+        ];
+    }
+
+    /**
+     * Số liệu tóm tắt một chi nhánh để so sánh giữa các chi nhánh.
+     *
+     * @return array{id: int, name: string, revenue: float, orders: int, avg_order: float, bowls: int, peak: string, top_item: string}
+     */
+    private function branchSummary(Branch $branch, Carbon $fromAt, Carbon $toAt): array
+    {
+        $branchId = (int) $branch->id;
+        $revenue = $this->paidRevenue($branchId, $fromAt, $toAt);
+        $orders = $this->validOrders($branchId, $fromAt, $toAt)->count();
+        $peak = $this->peakHour($this->hourlyStats($branchId, $fromAt, $toAt));
+        $topItem = $this->itemRanking($branchId, $fromAt, $toAt)->where('qty', '>', 0)->sortByDesc('qty')->first();
+
+        return [
+            'id' => $branchId,
+            'name' => (string) $branch->name,
+            'revenue' => $revenue,
+            'orders' => $orders,
+            'avg_order' => $orders > 0 ? round($revenue / $orders) : 0.0,
+            'bowls' => $this->phoBowlsSold($branchId, $fromAt, $toAt),
+            'peak' => $peak['label'] ?? '—',
+            'top_item' => $topItem ? $topItem['name'].' ('.$topItem['qty'].')' : '—',
+        ];
     }
 
     public function orderDetail(Request $request, $id)
@@ -735,7 +854,8 @@ class DashboardController extends Controller
         $transferTotal = 0;
 
         if (Schema::hasTable('payments')) {
-            $query = DB::table('payments');
+            // Chỉ tính tiền đã thu thành công (bỏ QR lỗi / đang chờ).
+            $query = DB::table('payments')->where('status', 'success');
             if ($branchId && Schema::hasColumn('payments', 'branch_id')) {
                 $query->where('branch_id', $branchId);
             }

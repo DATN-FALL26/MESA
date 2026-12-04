@@ -86,7 +86,7 @@
         </div>
 
         <div class="rounded-2xl border border-amber-200/80 bg-amber-50/70 p-6 shadow-sm dark:border-amber-800/60 dark:bg-amber-950/30">
-            <span class="text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">Món ăn bán chạy</span>
+            <span class="text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">Món ăn bán chạy · {{ $periodLabel ?? 'Tuần này' }}</span>
             <h3 class="mt-3 text-xl font-extrabold text-amber-950 dark:text-white truncate">
                 {{ data_get($monBanChay, 'dish.name', 'Chưa có dữ liệu') }}
             </h3>
@@ -96,7 +96,7 @@
         </div>
 
         <div class="rounded-2xl border border-rose-200/80 bg-rose-50/70 p-6 shadow-sm dark:border-rose-800/60 dark:bg-rose-950/30">
-            <span class="text-xs font-bold uppercase tracking-wider text-rose-700 dark:text-rose-400">Ít được lên món</span>
+            <span class="text-xs font-bold uppercase tracking-wider text-rose-700 dark:text-rose-400">Ít được lên món · {{ $periodLabel ?? 'Tuần này' }}</span>
             <h3 class="mt-3 text-xl font-extrabold text-rose-950 dark:text-white truncate">
                 {{ data_get($monItOrder, 'dish.name', 'Chưa có dữ liệu') }}
             </h3>
@@ -111,11 +111,13 @@
         $cashVal = (float) data_get($paymentStats ?? [], 'cash', 0);
         $transferVal = (float) data_get($paymentStats ?? [], 'transfer', 0);
         $revenueHeadingMap = [
+            'day' => 'Biểu Đồ Doanh Thu Theo Giờ Hôm Nay',
             'week' => 'Biểu Đồ Tăng Trưởng Doanh Thu Theo Tuần',
             'month' => 'Biểu Đồ Tăng Trưởng Doanh Thu Theo Tháng',
             'year' => 'Biểu Đồ Tăng Trưởng Doanh Thu Theo Năm',
         ];
         $revenueDescMap = [
+            'day' => 'Tiền đã thu theo từng giờ trong ngày',
             'week' => 'Các ngày trong tuần (Thứ 2 - Chủ Nhật)',
             'month' => 'Các tuần trong tháng hiện tại',
             'year' => 'Các tháng trong năm hiện tại',
@@ -136,6 +138,7 @@
                     <input type="hidden" name="branch_id" value="{{ $branchId ?? 1 }}">
                     <select name="filter" onchange="this.form.submit()"
                             class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                        <option value="day" {{ (($filter ?? 'week') == 'day') ? 'selected' : '' }}>Theo Ngày</option>
                         <option value="week" {{ (($filter ?? 'week') == 'week') ? 'selected' : '' }}>Theo Tuần</option>
                         <option value="month" {{ (($filter ?? 'week') == 'month') ? 'selected' : '' }}>Theo Tháng</option>
                         <option value="year" {{ (($filter ?? 'week') == 'year') ? 'selected' : '' }}>Theo Năm</option>
@@ -150,7 +153,7 @@
         <div class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 flex flex-col justify-between">
             <div>
                 <h3 class="text-base font-bold text-slate-900 dark:text-white">Cơ Cấu Phương Thức Thanh Toán</h3>
-                <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Tiền mặt so với chuyển khoản</p>
+                <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Tiền đã thu thành công · {{ $periodLabel ?? 'Tuần này' }}</p>
             </div>
 
             <div class="relative h-52 w-full my-3">
@@ -169,6 +172,113 @@
             </div>
         </div>
     </div>
+
+
+    {{-- Tầng 2b: Giờ cao điểm --}}
+    <section class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div class="mb-4 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+                <h3 class="text-base font-bold text-slate-900 dark:text-white">Giờ Cao Điểm · {{ $periodLabel ?? 'Tuần này' }}</h3>
+                <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Số đơn (cột) và tiền đã thu (đường) theo từng giờ trong ngày</p>
+            </div>
+            @if (!empty($peakHour))
+                <span class="inline-flex items-center gap-1.5 rounded-full bg-orange-50 px-3 py-1 text-xs font-bold text-orange-700 ring-1 ring-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:ring-orange-800">
+                    Cao điểm: {{ $peakHour['label'] }} · {{ $peakHour['orders'] }} đơn · {{ number_format($peakHour['revenue'], 0, ',', '.') }} đ
+                </span>
+            @else
+                <span class="text-xs text-slate-400">Chưa có dữ liệu trong khoảng này</span>
+            @endif
+        </div>
+        <div class="relative h-64 w-full">
+            <canvas id="hourlyChart"></canvas>
+        </div>
+    </section>
+
+    {{-- Tầng 2c: Top món bán chạy nhất / bán ít nhất --}}
+    <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        @foreach ([
+            ['title' => 'Top 5 Món Bán Chạy Nhất', 'items' => $topItems ?? collect(), 'tone' => 'amber', 'empty' => 'Chưa có món nào được bán trong khoảng này.'],
+            ['title' => 'Top 5 Món Bán Ít Nhất', 'items' => $leastItems ?? collect(), 'tone' => 'rose', 'empty' => 'Chưa có dữ liệu món.'],
+        ] as $rankBox)
+            <section class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+                <h3 class="text-base font-bold text-slate-900 dark:text-white">{{ $rankBox['title'] }}</h3>
+                <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{{ $periodLabel ?? 'Tuần này' }} · số phần, doanh thu và % đóng góp doanh thu</p>
+                <ol class="mt-4 space-y-2">
+                    @forelse ($rankBox['items'] as $rank => $rankItem)
+                        <li class="flex items-center gap-3 rounded-xl bg-slate-50 px-3.5 py-2.5 dark:bg-slate-800/60">
+                            <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-extrabold {{ $rankBox['tone'] === 'amber' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800' }}">{{ $rank + 1 }}</span>
+                            <div class="min-w-0 flex-1">
+                                <p class="truncate text-sm font-semibold text-slate-800 dark:text-white">{{ $rankItem['name'] }}</p>
+                                <div class="mt-1 h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-700">
+                                    <div class="h-1.5 rounded-full {{ $rankBox['tone'] === 'amber' ? 'bg-amber-500' : 'bg-rose-400' }}" style="width: {{ min(100, $rankItem['percent']) }}%"></div>
+                                </div>
+                            </div>
+                            <div class="shrink-0 text-right">
+                                <p class="text-sm font-bold text-slate-900 dark:text-white">{{ $rankItem['qty'] }} phần</p>
+                                <p class="text-[11px] text-slate-500">{{ number_format($rankItem['revenue'], 0, ',', '.') }} đ · {{ $rankItem['percent'] }}%</p>
+                            </div>
+                        </li>
+                    @empty
+                        <li class="py-4 text-center text-sm text-slate-500">{{ $rankBox['empty'] }}</li>
+                    @endforelse
+                </ol>
+            </section>
+        @endforeach
+    </div>
+
+    {{-- Tầng 2d: So sánh chi nhánh --}}
+    @if (($branchComparison ?? collect())->count() >= 2)
+        @php
+            $compareRows = [
+                ['label' => 'Doanh thu đã thu', 'key' => 'revenue', 'money' => true],
+                ['label' => 'Số đơn', 'key' => 'orders'],
+                ['label' => 'Bát phở đã bán', 'key' => 'bowls'],
+                ['label' => 'Giờ cao điểm', 'key' => 'peak', 'text' => true],
+                ['label' => 'Món bán chạy nhất', 'key' => 'top_item', 'text' => true],
+            ];
+        @endphp
+        <section class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <h3 class="text-base font-bold text-slate-900 dark:text-white">So Sánh Chi Nhánh · {{ $periodLabel ?? 'Tuần này' }}</h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Chi nhánh tốt hơn ở từng chỉ số được tô xanh</p>
+            <div class="mt-4">
+                <div class="overflow-x-auto">
+                    <table class="w-full text-sm">
+                        <thead>
+                            <tr class="border-b border-slate-200 text-left text-xs text-slate-500 dark:border-slate-700">
+                                <th class="py-2 pr-3 font-medium">Chỉ số</th>
+                                @foreach ($branchComparison as $compareBranch)
+                                    <th class="py-2 pr-3 font-semibold text-slate-800 dark:text-white">{{ $compareBranch['name'] }}</th>
+                                @endforeach
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach ($compareRows as $compareRow)
+                                @php
+                                    $bestValue = empty($compareRow['text']) ? $branchComparison->max($compareRow['key']) : null;
+                                @endphp
+                                <tr class="border-b border-slate-100 dark:border-slate-800">
+                                    <td class="py-2.5 pr-3 text-xs font-medium text-slate-500">{{ $compareRow['label'] }}</td>
+                                    @foreach ($branchComparison as $compareBranch)
+                                        @php
+                                            $cellValue = $compareBranch[$compareRow['key']];
+                                            $isBest = $bestValue !== null && $bestValue > 0 && $cellValue == $bestValue;
+                                        @endphp
+                                        <td class="py-2.5 pr-3 font-semibold {{ $isBest ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-800 dark:text-slate-200' }}">
+                                            @if (!empty($compareRow['money']))
+                                                {{ number_format((float) $cellValue, 0, ',', '.') }} đ
+                                            @else
+                                                {{ is_numeric($cellValue) ? number_format((float) $cellValue, 0, ',', '.') : $cellValue }}
+                                            @endif
+                                        </td>
+                                    @endforeach
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+    @endif
 
     {{-- Tầng 3: Đơn hàng gần đây & Chi tiết đơn (full-width) --}}
     <section class="w-full rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -392,6 +502,47 @@
                 }
             });
         }
+
+        const hourlyCtx = document.getElementById('hourlyChart');
+        if (hourlyCtx) {
+            const hourlyRows = @json($hourly ?? []);
+            const peakHour = @json(data_get($peakHour ?? null, 'hour'));
+            new Chart(hourlyCtx, {
+                data: {
+                    labels: hourlyRows.map(row => row.label),
+                    datasets: [
+                        {
+                            type: 'bar',
+                            label: 'Số đơn',
+                            data: hourlyRows.map(row => row.orders),
+                            backgroundColor: hourlyRows.map(row => row.hour === peakHour ? '#f97316' : 'rgba(99, 102, 241, 0.55)'),
+                            borderRadius: 6,
+                            yAxisID: 'y'
+                        },
+                        {
+                            type: 'line',
+                            label: 'Tiền đã thu (VNĐ)',
+                            data: hourlyRows.map(row => row.revenue),
+                            borderColor: '#10b981',
+                            backgroundColor: '#10b981',
+                            tension: 0.3,
+                            yAxisID: 'y1'
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: {
+                        y: { beginAtZero: true, ticks: { precision: 0 }, title: { display: true, text: 'Số đơn' }, grid: { color: 'rgba(148, 163, 184, 0.1)' } },
+                        y1: { beginAtZero: true, position: 'right', grid: { display: false } },
+                        x: { grid: { display: false } }
+                    }
+                }
+            });
+        }
+
     });
 </script>
 @endpush
