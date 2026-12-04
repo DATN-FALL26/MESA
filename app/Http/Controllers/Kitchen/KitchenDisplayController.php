@@ -62,6 +62,12 @@ class KitchenDisplayController extends Controller
      */
     public const WARNING_MINUTES = 3;
 
+    /**
+     * Phiếu món phải nấu đang "Chờ thanh toán" quá số phút này (tính từ lúc gửi bếp) thì ẩn khỏi màn bếp;
+     * thu đủ tiền thì phiếu hiện lại để bếp bấm "Hoàn thành".
+     */
+    public const UNPAID_HIDE_MINUTES = 5;
+
     public function __construct(
         private KitchenTicketPrinter $printer,
         private KitchenDailyCheckinService $checkinService,
@@ -82,7 +88,7 @@ class KitchenDisplayController extends Controller
         $activeBranchId = $this->resolveActiveBranchId($request, $accessibleBranchIds, $branches);
         $filterBranchIds = $activeBranchId !== null ? [$activeBranchId] : $accessibleBranchIds;
 
-        $columns = $this->boardColumns($filterBranchIds, $stationCode);
+        $columns = $this->hideLongUnpaidTickets($this->boardColumns($filterBranchIds, $stationCode));
 
         $currentBranch = $activeBranchId ? Branch::find($activeBranchId) : null;
         $needsDailyCheckin = false;
@@ -149,7 +155,7 @@ class KitchenDisplayController extends Controller
         $filterBranchIds = $activeBranchId !== null ? [$activeBranchId] : $accessibleBranchIds;
 
         $stationCode = $this->selectedStationCode($request);
-        $columns = $this->boardColumns($filterBranchIds, $stationCode);
+        $columns = $this->hideLongUnpaidTickets($this->boardColumns($filterBranchIds, $stationCode));
 
         return view('kitchen.partials.board', [
             'columns' => $columns,
@@ -674,6 +680,25 @@ class KitchenDisplayController extends Controller
     private function unpaidMessage(int $remaining): string
     {
         return sprintf('Order chưa thanh toán đủ (còn %sđ). Thanh toán xong mới bấm Hoàn thành được.', number_format($remaining, 0, ',', '.'));
+    }
+
+    /**
+     * Ẩn phiếu "Chờ thanh toán" đã quá UNPAID_HIDE_MINUTES phút kể từ lúc gửi bếp (thu đủ tiền thì hiện lại).
+     *
+     * @param  array{new: Collection<int, KitchenTicket>, preparing: Collection<int, KitchenTicket>, quick: Collection<int, KitchenTicket>, done: Collection<int, KitchenTicket>}  $columns
+     * @return array{new: Collection<int, KitchenTicket>, preparing: Collection<int, KitchenTicket>, quick: Collection<int, KitchenTicket>, done: Collection<int, KitchenTicket>}
+     */
+    private function hideLongUnpaidTickets(array $columns): array
+    {
+        $hideBefore = now()->subMinutes(self::UNPAID_HIDE_MINUTES);
+        $unpaidOrderIds = $this->unpaidOrdersFor($columns);
+
+        $columns['preparing'] = $columns['preparing']
+            ->reject(fn (KitchenTicket $ticket): bool => $unpaidOrderIds->has((int) $ticket->order_id)
+                && $ticket->fired_at->lte($hideBefore))
+            ->values();
+
+        return $columns;
     }
 
     /**

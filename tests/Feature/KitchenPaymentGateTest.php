@@ -88,6 +88,27 @@ class KitchenPaymentGateTest extends TestCase
         $this->assertSame(TicketStatus::READY, $ticket->fresh()->status);
     }
 
+    public function test_unpaid_ticket_hides_after_5_minutes_and_returns_after_payment(): void
+    {
+        $ticket = $this->createTicket($this->branch, 'C05', 'Phở gầu', StationCode::PHO);
+        $this->actingAs($this->kitchenUser)->patchJson(route('kitchen.tickets.advance', $ticket))->assertOk();
+
+        $this->travel(4)->minutes();
+        $this->actingAs($this->kitchenUser)->get(route('kitchen.board'))->assertOk()
+            ->assertSee('Phở gầu')
+            ->assertSee('Chờ thanh toán');
+
+        $this->travel(2)->minutes();
+        $this->actingAs($this->kitchenUser)->get(route('kitchen.board'))->assertOk()
+            ->assertDontSee('Phở gầu')
+            ->assertDontSee('Chờ thanh toán');
+
+        $this->payOrderInFull($ticket->order);
+        $this->actingAs($this->kitchenUser)->get(route('kitchen.board'))->assertOk()
+            ->assertSee('Phở gầu')
+            ->assertDontSee('Chờ thanh toán');
+    }
+
     public function test_drinks_are_not_blocked_by_payment(): void
     {
         $order = $this->createSentOrder($this->branch, 'C04', [['Trà đá', StationCode::DRINK]]);
