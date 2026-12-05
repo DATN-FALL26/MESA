@@ -7,6 +7,8 @@ namespace App\Http\Controllers\Kitchen;
 use App\Enums\BatchStatus;
 use App\Enums\OrderItemStatus;
 use App\Enums\OrderStatus;
+use App\Enums\SessionStatus;
+use App\Enums\TicketItemStatus;
 use App\Enums\TicketStatus;
 use App\Helpers\ConstantHelper;
 use App\Http\Controllers\Controller;
@@ -172,6 +174,14 @@ class ServeController extends Controller
             ])
             ->whereIn('status', [TicketStatus::NEW, TicketStatus::PREPARING])
             ->when($branchIds !== null, fn (Builder $query) => $query->whereIn('branch_id', $branchIds))
+            // Phiếu đã hủy hết món thì bếp không còn gì để làm.
+            ->whereHas('items', fn (Builder $itemQuery) => $itemQuery->where('status', '!=', TicketItemStatus::CANCELLED))
+            // Đơn đã hoàn thành / hủy, hoặc phiên bàn đã đóng thì không còn "đang ở bếp".
+            ->whereHas('order', fn (Builder $orderQuery) => $orderQuery
+                ->whereNotIn('status', [OrderStatus::COMPLETED, OrderStatus::CANCELLED])
+                ->where(fn (Builder $sessionScope) => $sessionScope
+                    ->whereNull('session_id')
+                    ->orWhereHas('session', fn (Builder $sessionQuery) => $sessionQuery->where('status', SessionStatus::OPEN))))
             ->orderBy('fired_at')
             ->get()
             ->groupBy('order_id')

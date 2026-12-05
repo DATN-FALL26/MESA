@@ -168,6 +168,12 @@ Route::middleware('auth')->prefix('orders')->name('orders.')->group(function () 
         ->whereNumber('orderId')
         ->name('takeaway.cancel');
 
+    // Hủy cả order khi khách chưa trả tiền: phiếu đang chờ / đang nấu bị gỡ khỏi bếp.
+    Route::post('/{orderId}/cancel', [OrderController::class, 'cancelOrder'])
+        ->middleware(['permission:order.cancel', 'branch.access:order.cancel'])
+        ->whereNumber('orderId')
+        ->name('cancel');
+
     Route::post('/{orderId}/items/{menuItemId}', [OrderController::class, 'addItem'])
         ->middleware(['permission:order.update', 'branch.access:order.update'])
         ->name('items.add');

@@ -9,6 +9,7 @@ use App\Enums\NotificationType;
 use App\Enums\OrderItemStatus;
 use App\Enums\OrderStatus;
 use App\Enums\StationCode;
+use App\Enums\TicketItemStatus;
 use App\Enums\TicketStatus;
 use App\Helpers\ConstantHelper;
 use App\Models\KitchenTicket;
@@ -55,6 +56,26 @@ class ServeScreenTest extends TestCase
             ->assertSee('Nhân viên phục vụ 02')
             ->assertSee('Bàn B01 vừa xong món, mang ra bàn')
             ->assertSeeInOrder(['Món chờ phục vụ', 'Bàn B01', 'Phở bò tái', 'Quẩy', 'Đã phục vụ', 'Đang ở bếp', 'Bàn B03', 'Mới']);
+    }
+
+    public function test_kitchen_list_hides_tickets_of_finished_orders_and_fully_cancelled_tickets(): void
+    {
+        $branch = $this->createBranch('SRV04');
+        $completedOrder = $this->createSentOrder($branch, 'B05', [['Phở tái lăn', StationCode::PHO]]);
+        $cancelledTicketOrder = $this->createSentOrder($branch, 'B06', [['Phở sốt vang', StationCode::PHO]]);
+        $this->createSentOrder($branch, 'B07', [['Phở gà', StationCode::PHO]]);
+        $waiter = $this->createUserWithRole(ConstantHelper::ROLE_WAITER, $branch);
+
+        $completedOrder->update(['status' => OrderStatus::COMPLETED]);
+        KitchenTicket::query()->where('order_id', $cancelledTicketOrder->id)->firstOrFail()
+            ->items()->update(['status' => TicketItemStatus::CANCELLED]);
+
+        $this->actingAs($waiter)
+            ->get(route('kitchen.serve.index'))
+            ->assertOk()
+            ->assertSee('Bàn B07')
+            ->assertDontSee('Bàn B05')
+            ->assertDontSee('Bàn B06');
     }
 
     public function test_waiter_confirms_served_and_order_batch_and_kds_are_updated(): void

@@ -409,6 +409,24 @@
                             @endif
                         @endif
 
+                        {{-- Hủy cả order khi chưa thu tiền và chưa có món ra; còn lại chỉ hủy món chưa ra thuộc phần chưa trả tiền. --}}
+                        @if (($canCancelOrder ?? false) && auth()->user()->hasPermission(\App\Helpers\ConstantHelper::PERM_ORDER_CANCEL))
+                            @php
+                                $keepsServedItems = ! ($cancelWholeOrder ?? false);
+                                $cancelConfirm = $keepsServedItems
+                                    ? 'Hủy các món chưa ra của order '.$order->order_no.'? Món đã phục vụ và món đã trả tiền vẫn giữ nguyên.'
+                                    : 'Hủy order '.$order->order_no.'? Các món đang chờ và đang nấu sẽ bị hủy khỏi bếp.';
+                            @endphp
+                            <form action="{{ route('orders.cancel', $order->id) }}" method="POST" class="mt-2" data-cancel-order
+                                  onsubmit="return confirm(@js($cancelConfirm));">
+                                @csrf
+                                <button type="submit" class="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-white px-4 text-sm font-semibold text-rose-700 transition hover:bg-rose-50">
+                                    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                                    {{ $keepsServedItems ? 'Hủy món chưa ra' : 'Hủy order' }}
+                                </button>
+                            </form>
+                        @endif
+
                         {{-- ĐƠN MANG VỀ: in (lại) phiếu số cho khách, hoặc hủy đơn tạo nhầm. --}}
                         @if ($takeaway)
                             @if ($order->status !== 'cancelled' && $orderItems->whereNotIn('status', ['pending', 'cancelled'])->isNotEmpty())
@@ -422,16 +440,9 @@
                                 <p class="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-center text-sm font-semibold text-emerald-800">Đã giao cho khách · Đơn hoàn tất</p>
                             @elseif ($order->status === 'cancelled')
                                 <p class="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-center text-sm font-semibold text-rose-700">Đơn mang về đã hủy</p>
-                            @else
-                                {{-- Đơn tự hoàn tất khi bên giao món bấm "Đã phục vụ" và khách đã trả đủ tiền (TakeawayCompletion). --}}
-                                @if ($takeaway['can_cancel'])
-                                    <form action="{{ route('orders.takeaway.cancel', $order->id) }}" method="POST" class="mt-2"
-                                          onsubmit="return confirm('Hủy đơn mang về #{{ $takeaway['number'] }}?');">
-                                        @csrf
-                                        <button type="submit" class="min-h-10 w-full rounded-xl border border-rose-200 bg-white px-4 text-sm font-semibold text-rose-700 transition hover:bg-rose-50">Hủy đơn</button>
-                                    </form>
-                                @endif
                             @endif
+                            {{-- Đơn tự hoàn tất khi bên giao món bấm "Đã phục vụ" và khách đã trả đủ tiền (TakeawayCompletion).
+                                 Hủy đơn dùng chung nút "Hủy order" phía trên. --}}
                         @endif
                     </div>
                 </div>

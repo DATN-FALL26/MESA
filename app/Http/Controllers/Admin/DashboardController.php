@@ -110,13 +110,12 @@ class DashboardController extends Controller
 
         $branches = $this->selectableBranches($user);
         [$fromAt, $toAt, $periodLabel] = $this->periodRange($filter);
-        $todayFrom = Carbon::today()->startOfDay();
-        $todayTo = Carbon::today()->endOfDay();
 
-        // Thẻ "hôm nay": doanh thu = tiền đã thu thành công (không tính order chưa trả, QR lỗi / đang chờ).
-        $doanhThu = $this->paidRevenue($branchId, $todayFrom, $todayTo);
-        $tongDon = $this->validOrders($branchId, $todayFrom, $todayTo)->count();
-        $soBatPhoDaBan = $this->phoBowlsSold($branchId, $todayFrom, $todayTo);
+        // Thẻ đầu trang theo khoảng thời gian đang lọc (Hôm nay / Tuần này / Tháng này / Năm nay).
+        // Doanh thu = tiền đã thu thành công (không tính order chưa trả, QR lỗi / đang chờ).
+        $doanhThu = $this->paidRevenue($branchId, $fromAt, $toAt);
+        $tongDon = $this->validOrders($branchId, $fromAt, $toAt)->count();
+        $soBatPhoDaBan = $this->phoBowlsSold($branchId, $fromAt, $toAt);
 
         // Món bán chạy nhất / bán ít nhất theo khoảng thời gian đang lọc (bỏ món đã hủy, có % đóng góp doanh thu).
         $itemRanking = $this->itemRanking($branchId, $fromAt, $toAt);
@@ -148,9 +147,9 @@ class DashboardController extends Controller
                 ->get();
         }
 
-        // So sánh các chi nhánh (chỉ khi tài khoản xem được từ 2 chi nhánh trở lên).
-        $branchComparison = $branches->count() >= 2
-            ? $branches->map(fn (Branch $branch): array => $this->branchSummary($branch, $fromAt, $toAt))->values()
+        // So sánh các chi nhánh: chỉ tài khoản Admin mới xem được, và cần có từ 2 chi nhánh trở lên.
+        $branchComparison = $user->hasRole(ConstantHelper::ROLE_ADMIN) && $branches->count() >= 2
+            ? $branches->values()->map(fn (Branch $branch, int $position): array => $this->branchSummary($branch, $fromAt, $toAt, $position))
             : collect();
 
         return view('admin.dashboard', compact(
@@ -302,7 +301,14 @@ class DashboardController extends Controller
     }
 
     /**
-     * Số đơn (theo giờ tạo order) và doanh thu đã thu (theo giờ trả tiền) cho từng giờ trong ngày.
+     * Ca bán cố định của quán: từ 6h sáng đến 12h trưa (cột cuối là 11h–12h).
+     */
+    private const SHIFT_START_HOUR = 6;
+
+    private const SHIFT_END_HOUR = 12;
+
+    /**
+     * Số đơn (theo giờ tạo order) và doanh thu đã thu (theo giờ trả tiền) cho từng giờ trong ca bán.
      *
      * @return list<array{hour: int, label: string, orders: int, revenue: float}>
      */
@@ -318,12 +324,9 @@ class DashboardController extends Controller
             ->groupBy('hour_of_day')
             ->pluck('total', 'hour_of_day');
 
-        $usedHours = $orders->keys()->merge($revenue->keys())->map(fn ($hour) => (int) $hour);
-        $firstHour = min(6, $usedHours->min() ?? 6);
-        $lastHour = max(22, $usedHours->max() ?? 22);
-
+        // Chỉ hiện các giờ trong ca bán, đơn ngoài ca không đưa lên biểu đồ.
         $rows = [];
-        for ($hour = $firstHour; $hour <= $lastHour; $hour++) {
+        for ($hour = self::SHIFT_START_HOUR; $hour < self::SHIFT_END_HOUR; $hour++) {
             $rows[] = [
                 'hour' => $hour,
                 'label' => $hour.'h',
@@ -425,9 +428,9 @@ class DashboardController extends Controller
     /**
      * Số liệu tóm tắt một chi nhánh để so sánh giữa các chi nhánh.
      *
-     * @return array{id: int, name: string, revenue: float, orders: int, avg_order: float, bowls: int, peak: string, top_item: string}
+     * @return array{id: int, name: string, short_name: string, revenue: float, orders: int, avg_order: float, bowls: int, peak: string, top_item: string, top_item_name: string|null, top_item_qty: int}
      */
-    private function branchSummary(Branch $branch, Carbon $fromAt, Carbon $toAt): array
+    private function branchSummary(Branch $branch, Carbon $fromAt, Carbon $toAt, int $position = 0): array
     {
         $branchId = (int) $branch->id;
         $revenue = $this->paidRevenue($branchId, $fromAt, $toAt);
@@ -444,7 +447,21 @@ class DashboardController extends Controller
             'bowls' => $this->phoBowlsSold($branchId, $fromAt, $toAt),
             'peak' => $peak['label'] ?? '—',
             'top_item' => $topItem ? $topItem['name'].' ('.$topItem['qty'].')' : '—',
+            'top_item_name' => $topItem['name'] ?? null,
+            'top_item_qty' => (int) ($topItem['qty'] ?? 0),
+            'short_name' => $this->branchShortName((string) $branch->name, $position),
         ];
+    }
+
+    /**
+     * Tên ngắn dưới cột biểu đồ, ví dụ "Phở MESA - Chi nhánh 1 (Quận 1)" → "CN1 (Quận 1)".
+     */
+    private function branchShortName(string $name, int $position): string
+    {
+        $number = preg_match('/chi nhánh\s*(\d+)/iu', $name, $match) ? $match[1] : (string) ($position + 1);
+        $area = preg_match('/\(([^)]+)\)\s*$/u', $name, $match) ? ' ('.$match[1].')' : '';
+
+        return 'CN'.$number.$area;
     }
 
     public function orderDetail(Request $request, $id)

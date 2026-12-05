@@ -16,6 +16,13 @@ use Illuminate\Support\Str;
 use App\Enums\OrderChannel;
 use App\Enums\OrderItemStatus;
 use App\Enums\OrderStatus;
+use App\Enums\BatchStatus;
+use App\Enums\PaymentStatus;
+use App\Enums\TicketItemStatus;
+use App\Enums\TicketStatus;
+use App\Models\Order;
+use App\Models\OrderItem;
+use App\Services\Order\TakeawayCompletion;
 
 class OrderController extends Controller
 {
@@ -226,13 +233,18 @@ if ($order) {
 }
 
 $pageLabel = 'Bàn '.$session->table_code;
+$cancelPlan = $order !== null ? $this->orderCancelPlan($order) : null;
+$canCancelOrder = $cancelPlan !== null && $cancelPlan['error'] === null;
+$cancelWholeOrder = $canCancelOrder && $cancelPlan['whole_order'];
 
 return view('orders.session', compact(
     'session',
     'menuItems',
     'order',
     'orderItems',
-    'pageLabel'
+    'pageLabel',
+    'canCancelOrder',
+    'cancelWholeOrder'
 ));
 
 
@@ -896,6 +908,9 @@ public function showTakeaway(Request $request, $orderId)
 
     $session = null;
     $pageLabel = 'Mang về #'.$takeaway['number'];
+    $cancelPlan = $this->orderCancelPlan($order);
+    $canCancelOrder = $cancelPlan['error'] === null;
+    $cancelWholeOrder = $canCancelOrder && $cancelPlan['whole_order'];
 
     return view('orders.session', compact(
         'session',
@@ -903,7 +918,9 @@ public function showTakeaway(Request $request, $orderId)
         'order',
         'orderItems',
         'pageLabel',
-        'takeaway'
+        'takeaway',
+        'canCancelOrder',
+        'cancelWholeOrder'
     ));
 }
 
@@ -964,6 +981,227 @@ public function cancelTakeaway(Request $request, $orderId)
     return redirect()
         ->route('tables.index')
         ->with('success', 'Đã hủy đơn mang về #'.$state['number'].'.');
+}
+
+/**
+ * Nút "Hủy order" / "Hủy món chưa ra" trên màn gọi món. Không bao giờ hủy món khách đã trả tiền.
+ * - Chưa thu tiền, chưa có món ra cho khách: hủy cả order, phiếu bếp biến mất khỏi màn bếp và màn phục vụ.
+ * - Đã có món ra cho khách, hoặc đã thu tiền một phần rồi gọi thêm: chỉ hủy các món chưa ra thuộc phần chưa trả.
+ */
+public function cancelOrder(Request $request, $orderId)
+{
+    $order = DB::table('orders')->where('id', $orderId)->first();
+    abort_if(! $order, 404);
+
+    $result = DB::transaction(function () use ($order, $request): array {
+        // Khóa order để không ai thanh toán / phục vụ cùng lúc với lúc hủy.
+        $lockedOrder = DB::table('orders')->where('id', $order->id)->lockForUpdate()->first();
+        $plan = $this->orderCancelPlan($lockedOrder);
+
+        if ($plan['error'] !== null) {
+            return ['error' => $plan['error']];
+        }
+
+        $userId = (int) $request->user()->getKey();
+        $reason = $plan['whole_order'] ? 'Hủy order' : 'Hủy món chưa ra';
+
+        // Cập nhật qua model để Observer tự hoàn kho cho món đã trừ kho (nước, quẩy...).
+        foreach ($plan['items'] as $item) {
+            $item->update([
+                'status' => OrderItemStatus::CANCELLED,
+                'cancelled_reason' => $reason,
+                'cancelled_by' => $userId,
+                'cancelled_at' => now(),
+            ]);
+        }
+
+        DB::table('kitchen_ticket_items')
+            ->whereIn('order_item_id', $plan['items']->pluck('id'))
+            ->where('status', '!=', TicketItemStatus::CANCELLED->value)
+            ->update(['status' => TicketItemStatus::CANCELLED->value, 'updated_at' => now()]);
+
+        $this->syncTicketsAfterCancel((int) $order->id, $userId);
+        $this->syncBatchesAfterCancel((int) $order->id);
+
+        if ($plan['whole_order']) {
+            DB::table('orders')->where('id', $order->id)->update([
+                'status' => OrderStatus::CANCELLED->value,
+                'cancelled_by' => $userId,
+                'cancel_reason' => $reason,
+                'cancelled_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            return ['whole_order' => true, 'message' => 'Đã hủy order '.$order->order_no.'.'];
+        }
+
+        // Còn lại món đã phục vụ / đã trả tiền: tính lại tiền, order tiếp tục như bình thường.
+        $remainingStatuses = DB::table('order_items')
+            ->where('order_id', $order->id)
+            ->where('status', '!=', OrderItemStatus::CANCELLED->value)
+            ->pluck('status');
+        $allServed = $remainingStatuses->isNotEmpty()
+            && $remainingStatuses->every(fn ($status) => $status === OrderItemStatus::SERVED->value);
+        $subtotal = DB::table('order_items')
+            ->where('order_id', $order->id)
+            ->where('status', '!=', OrderItemStatus::CANCELLED->value)
+            ->sum('line_total');
+
+        DB::table('orders')->where('id', $order->id)->update([
+            'subtotal' => $subtotal,
+            'total_amount' => $subtotal,
+            'status' => $allServed && in_array($lockedOrder->status, [OrderStatus::SENT->value, OrderStatus::IN_PROGRESS->value], true)
+                ? OrderStatus::SERVED->value
+                : $lockedOrder->status,
+            'updated_at' => now(),
+        ]);
+
+        $names = $plan['items']->pluck('item_name_snapshot')->join(', ');
+
+        return ['whole_order' => false, 'message' => 'Đã hủy món chưa ra: '.$names.'.'];
+    });
+
+    if (isset($result['error'])) {
+        return $this->backToOrder($order)->with('error', $result['error']);
+    }
+
+    if ($result['whole_order']) {
+        // Bàn vẫn giữ phiên để khách gọi lại order mới; đơn mang về thì quay về sơ đồ bàn.
+        return ($order->session_id
+                ? redirect()->route('orders.session', $order->session_id)
+                : redirect()->route('tables.index'))
+            ->with('success', $result['message']);
+    }
+
+    // Đơn mang về: hủy xong mà món còn lại đã giao và đã trả đủ thì đơn hoàn tất luôn.
+    app(TakeawayCompletion::class)->completeIfDone(Order::query()->findOrFail($order->id), $request->user());
+
+    return $this->backToOrder($order)->with('success', $result['message']);
+}
+
+/**
+ * Tính trước sẽ hủy những món nào.
+ *
+ * @return array{error: string|null, whole_order: bool, items: \Illuminate\Support\Collection<int, OrderItem>}
+ */
+private function orderCancelPlan(?object $order): array
+{
+    $blocked = fn (string $error): array => ['error' => $error, 'whole_order' => false, 'items' => collect()];
+
+    if (! $order) {
+        return $blocked('Không tìm thấy order.');
+    }
+
+    if (in_array($order->status, [OrderStatus::COMPLETED->value, OrderStatus::CANCELLED->value], true)) {
+        return $blocked('Order đã hoàn tất hoặc đã hủy.');
+    }
+
+    if (DB::table('payments')->where('order_id', $order->id)->where('status', PaymentStatus::PENDING->value)->exists()) {
+        return $blocked('Order đang chờ khách quét QR. Hủy mã QR trước rồi mới hủy món.');
+    }
+
+    // Món chưa ra cho khách, món gọi sau cùng đứng trước.
+    $unservedItems = OrderItem::query()
+        ->where('order_id', $order->id)
+        ->whereNotIn('status', [OrderItemStatus::CANCELLED->value, OrderItemStatus::SERVED->value])
+        ->orderByDesc('id')
+        ->get();
+    $hasServedItem = DB::table('order_items')
+        ->where('order_id', $order->id)
+        ->where('status', OrderItemStatus::SERVED->value)
+        ->exists();
+    $summary = app(\App\Services\Payment\OrderPaymentService::class)->summary(Order::query()->findOrFail($order->id));
+
+    if ($summary['paid'] === 0) {
+        if (! $hasServedItem) {
+            return ['error' => null, 'whole_order' => true, 'items' => $unservedItems];
+        }
+
+        return $unservedItems->isEmpty()
+            ? $blocked('Các món đều đã mang ra cho khách, không còn món nào để hủy.')
+            : ['error' => null, 'whole_order' => false, 'items' => $unservedItems];
+    }
+
+    // Đã thu tiền: chỉ hủy trong phần chưa trả, đi từ món gọi sau cùng; gặp món đã nằm trong phần đã trả thì dừng.
+    $unpaid = $summary['remaining'];
+    $payableTotals = $summary['items']->pluck('payable_total', 'id');
+    $items = collect();
+
+    foreach ($unservedItems as $item) {
+        // Món chưa gửi bếp chưa tính vào tiền phải trả nên hủy thoải mái.
+        $cost = $item->status === OrderItemStatus::PENDING ? 0 : (int) ($payableTotals[$item->id] ?? 0);
+
+        if ($cost > $unpaid) {
+            break;
+        }
+
+        $unpaid -= $cost;
+        $items->push($item);
+    }
+
+    return $items->isEmpty()
+        ? $blocked('Các món chưa ra đều đã được thanh toán nên không hủy được.')
+        : ['error' => null, 'whole_order' => false, 'items' => $items];
+}
+
+/**
+ * Phiếu bếp hủy hết món thì đóng lại; phiếu còn món (đã phục vụ) thì tính lại trạng thái theo món còn lại.
+ */
+private function syncTicketsAfterCancel(int $orderId, int $userId): void
+{
+    $tickets = DB::table('kitchen_tickets')
+        ->where('order_id', $orderId)
+        ->whereIn('status', [TicketStatus::NEW->value, TicketStatus::PREPARING->value, TicketStatus::READY->value])
+        ->get();
+
+    foreach ($tickets as $ticket) {
+        $statuses = DB::table('kitchen_ticket_items')
+            ->where('ticket_id', $ticket->id)
+            ->where('status', '!=', TicketItemStatus::CANCELLED->value)
+            ->pluck('status');
+
+        $status = match (true) {
+            $statuses->isEmpty() => TicketStatus::CANCELLED->value,
+            $statuses->every(fn ($s) => $s === TicketItemStatus::READY->value) => TicketStatus::READY->value,
+            $statuses->contains(fn ($s) => in_array($s, [TicketItemStatus::PREPARING->value, TicketItemStatus::READY->value], true)) => TicketStatus::PREPARING->value,
+            default => TicketStatus::NEW->value,
+        };
+
+        DB::table('kitchen_tickets')->where('id', $ticket->id)->update([
+            'status' => $status,
+            'ready_at' => $status === TicketStatus::READY->value ? ($ticket->ready_at ?? now()) : $ticket->ready_at,
+            'updated_by' => $userId,
+            'updated_at' => now(),
+        ]);
+    }
+}
+
+/**
+ * Đợt gọi món hủy hết món thì hủy; còn lại toàn món đã phục vụ thì coi như đã phục vụ.
+ */
+private function syncBatchesAfterCancel(int $orderId): void
+{
+    $batches = DB::table('order_batches')
+        ->where('order_id', $orderId)
+        ->whereNotIn('status', [BatchStatus::SERVED->value, BatchStatus::CANCELLED->value])
+        ->get();
+
+    foreach ($batches as $batch) {
+        $statuses = DB::table('order_items')
+            ->where('batch_id', $batch->id)
+            ->where('status', '!=', OrderItemStatus::CANCELLED->value)
+            ->pluck('status');
+
+        $update = $statuses->isEmpty()
+            ? ['status' => BatchStatus::CANCELLED->value]
+            : ($statuses->every(fn ($s) => $s === OrderItemStatus::SERVED->value)
+                ? ['status' => BatchStatus::SERVED->value, 'served_at' => now()]
+                : null);
+
+        if ($update !== null) {
+            DB::table('order_batches')->where('id', $batch->id)->update($update + ['updated_at' => now()]);
+        }
+    }
 }
 
 private function findTakeaway(Request $request, $orderId, string $permission): object

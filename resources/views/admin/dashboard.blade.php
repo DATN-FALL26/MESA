@@ -74,15 +74,15 @@
     {{-- Tầng 1: 4 Ô Thống Kê --}}
     <div class="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
         <div class="rounded-2xl border border-emerald-200/80 bg-emerald-50/70 p-6 shadow-sm dark:border-emerald-800/60 dark:bg-emerald-950/30">
-            <span class="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">Doanh thu hôm nay</span>
+            <span class="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">Doanh thu · {{ $periodLabel ?? 'Tuần này' }}</span>
             <h3 class="mt-3 text-2xl font-extrabold text-emerald-950 dark:text-white">{{ number_format((float) ($doanhThu ?? 0), 0, ',', '.') }} đ</h3>
             <p class="mt-1 text-xs font-medium text-emerald-700/80 dark:text-emerald-300/70">Dữ liệu từ quầy thu ngân</p>
         </div>
 
         <div class="rounded-2xl border border-indigo-200/80 bg-indigo-50/70 p-6 shadow-sm dark:border-indigo-800/60 dark:bg-indigo-950/30">
-            <span class="text-xs font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-400">Bát phở đã bán</span>
+            <span class="text-xs font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-400">Bát phở đã bán · {{ $periodLabel ?? 'Tuần này' }}</span>
             <h3 class="mt-3 text-2xl font-extrabold text-indigo-950 dark:text-white">{{ number_format((int) ($soBatPhoDaBan ?? 0), 0, ',', '.') }} bát phở</h3>
-            <p class="mt-1 text-xs font-medium text-indigo-700/80 dark:text-indigo-300/70">Các món phở bán ra trong ngày</p>
+            <p class="mt-1 text-xs font-medium text-indigo-700/80 dark:text-indigo-300/70">Các món phở bán ra {{ mb_strtolower($periodLabel ?? 'Tuần này') }}</p>
         </div>
 
         <div class="rounded-2xl border border-amber-200/80 bg-amber-50/70 p-6 shadow-sm dark:border-amber-800/60 dark:bg-amber-950/30">
@@ -117,7 +117,7 @@
             'year' => 'Biểu Đồ Tăng Trưởng Doanh Thu Theo Năm',
         ];
         $revenueDescMap = [
-            'day' => 'Tiền đã thu theo từng giờ trong ngày',
+            'day' => 'Tiền đã thu theo từng giờ trong ca bán 6h–12h',
             'week' => 'Các ngày trong tuần (Thứ 2 - Chủ Nhật)',
             'month' => 'Các tuần trong tháng hiện tại',
             'year' => 'Các tháng trong năm hiện tại',
@@ -179,7 +179,7 @@
         <div class="mb-4 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
             <div>
                 <h3 class="text-base font-bold text-slate-900 dark:text-white">Giờ Cao Điểm · {{ $periodLabel ?? 'Tuần này' }}</h3>
-                <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Số đơn (cột) và tiền đã thu (đường) theo từng giờ trong ngày</p>
+                <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Số đơn (cột) và tiền đã thu (đường) theo từng giờ trong ca bán 6h–12h</p>
             </div>
             @if (!empty($peakHour))
                 <span class="inline-flex items-center gap-1.5 rounded-full bg-orange-50 px-3 py-1 text-xs font-bold text-orange-700 ring-1 ring-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:ring-orange-800">
@@ -226,58 +226,184 @@
         @endforeach
     </div>
 
-    {{-- Tầng 2d: So sánh chi nhánh --}}
+    {{-- Tầng 2d: So sánh hiệu suất chi nhánh (biểu đồ cột + bảng đối chiếu) --}}
     @if (($branchComparison ?? collect())->count() >= 2)
         @php
-            $compareRows = [
-                ['label' => 'Doanh thu đã thu', 'key' => 'revenue', 'money' => true],
-                ['label' => 'Số đơn', 'key' => 'orders'],
-                ['label' => 'Bát phở đã bán', 'key' => 'bowls'],
-                ['label' => 'Giờ cao điểm', 'key' => 'peak', 'text' => true],
-                ['label' => 'Món bán chạy nhất', 'key' => 'top_item', 'text' => true],
+            // Màu riêng cho từng chi nhánh: cột, chữ số liệu.
+            $branchColors = [
+                ['bar' => 'bg-gradient-to-b from-indigo-500 to-indigo-600', 'text' => 'text-indigo-600 dark:text-indigo-400'],
+                ['bar' => 'bg-gradient-to-b from-emerald-500 to-emerald-600', 'text' => 'text-emerald-600 dark:text-emerald-400'],
+                ['bar' => 'bg-gradient-to-b from-amber-400 to-amber-500', 'text' => 'text-amber-600 dark:text-amber-400'],
+                ['bar' => 'bg-gradient-to-b from-rose-500 to-rose-600', 'text' => 'text-rose-600 dark:text-rose-400'],
             ];
+            $colorOf = fn (int $index): array => $branchColors[$index % count($branchColors)];
+
+            $formatMoney = fn ($value): string => number_format((float) $value, 0, ',', '.').' đ';
+            $formatAxis = function (float $value, bool $money): string {
+                if (! $money) {
+                    return number_format($value, 0, ',', '.');
+                }
+                if ($value >= 1000000) {
+                    return rtrim(rtrim(number_format($value / 1000000, 1, '.', ''), '0'), '.').'tr';
+                }
+
+                return $value >= 1000 ? round($value / 1000).'k' : (string) round($value);
+            };
+
+            $compareMetrics = [
+                'revenue' => [
+                    'tab' => 'Doanh thu đã thu',
+                    'title' => 'Doanh thu đã thu (đ)',
+                    'money' => true,
+                    'value' => fn (array $b) => (float) $b['revenue'],
+                    'label' => fn (array $b) => $formatMoney($b['revenue']),
+                ],
+                'bowls' => [
+                    'tab' => 'Số bát phở đã bán',
+                    'title' => 'Số bát phở đã bán (bát)',
+                    'money' => false,
+                    'value' => fn (array $b) => (int) $b['bowls'],
+                    'label' => fn (array $b) => number_format((int) $b['bowls'], 0, ',', '.').' bát',
+                ],
+                'top_item' => [
+                    'tab' => 'Món bán chạy',
+                    'title' => 'Món bán chạy nhất (phần)',
+                    'money' => false,
+                    'value' => fn (array $b) => (int) $b['top_item_qty'],
+                    'label' => fn (array $b) => $b['top_item_name']
+                        ? $b['top_item_name'].' · '.$b['top_item_qty'].' phần'
+                        : 'Chưa có',
+                ],
+            ];
+
+            $leader = $branchComparison->sortByDesc('revenue')->first();
+            $codes = $branchComparison->map(fn (array $b) => \Illuminate\Support\Str::before($b['short_name'], ' ('))->join(' / ');
+            $branchNames = $branchComparison->pluck('name')->join(' và ');
         @endphp
-        <section class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-            <h3 class="text-base font-bold text-slate-900 dark:text-white">So Sánh Chi Nhánh · {{ $periodLabel ?? 'Tuần này' }}</h3>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Chi nhánh tốt hơn ở từng chỉ số được tô xanh</p>
-            <div class="mt-4">
-                <div class="overflow-x-auto">
-                    <table class="w-full text-sm">
-                        <thead>
-                            <tr class="border-b border-slate-200 text-left text-xs text-slate-500 dark:border-slate-700">
-                                <th class="py-2 pr-3 font-medium">Chỉ số</th>
-                                @foreach ($branchComparison as $compareBranch)
-                                    <th class="py-2 pr-3 font-semibold text-slate-800 dark:text-white">{{ $compareBranch['name'] }}</th>
+        <section class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900" data-branch-compare>
+            <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                <div>
+                    <h3 class="text-base font-bold text-slate-900 dark:text-white">So Sánh Hiệu Suất Chi Nhánh (Biểu Đồ Cột) · {{ $periodLabel ?? 'Tuần này' }}</h3>
+                    <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Đối chiếu trực tiếp giữa {{ $branchNames }}</p>
+                </div>
+                <div class="inline-flex flex-wrap gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800" role="tablist">
+                    @foreach ($compareMetrics as $metricKey => $metric)
+                        <button type="button" role="tab" data-compare-tab="{{ $metricKey }}" aria-selected="{{ $loop->first ? 'true' : 'false' }}"
+                                class="rounded-lg px-3 py-1.5 text-xs font-semibold transition {{ $loop->first ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-900 dark:text-indigo-400' : 'text-slate-600 hover:text-slate-900 dark:text-slate-300' }}">
+                            {{ $metric['tab'] }}
+                        </button>
+                    @endforeach
+                </div>
+            </div>
+
+            <div class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
+                {{-- Biểu đồ cột --}}
+                <div class="rounded-2xl border border-slate-200 bg-slate-50/60 p-5 dark:border-slate-700 dark:bg-slate-800/40">
+                    @foreach ($compareMetrics as $metricKey => $metric)
+                        @php
+                            $values = $branchComparison->map($metric['value']);
+                            $axisMax = max(1, (float) $values->max() * 1.2);
+                        @endphp
+                        <div data-compare-panel="{{ $metricKey }}" @class(['hidden' => ! $loop->first])>
+                            <div class="flex items-center justify-between gap-3 text-xs">
+                                <span class="font-bold text-slate-700 dark:text-slate-200">Chỉ số: {{ $metric['title'] }}</span>
+                                <span class="text-slate-400">Bấm cột để chọn chi nhánh</span>
+                            </div>
+
+                            <div class="relative mt-6 h-56 pl-10">
+                                {{-- Đường kẻ ngang + nhãn trục --}}
+                                @foreach ([1, 0.75, 0.5, 0.25] as $step)
+                                    <div class="absolute left-10 right-0 border-t border-dashed border-slate-200 dark:border-slate-700" style="bottom: {{ $step * 100 }}%">
+                                        <span class="absolute -left-10 -top-2 w-9 text-right text-[10px] font-semibold text-slate-400">{{ $formatAxis($axisMax * $step, $metric['money']) }}</span>
+                                    </div>
                                 @endforeach
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @foreach ($compareRows as $compareRow)
-                                @php
-                                    $bestValue = empty($compareRow['text']) ? $branchComparison->max($compareRow['key']) : null;
-                                @endphp
-                                <tr class="border-b border-slate-100 dark:border-slate-800">
-                                    <td class="py-2.5 pr-3 text-xs font-medium text-slate-500">{{ $compareRow['label'] }}</td>
-                                    @foreach ($branchComparison as $compareBranch)
+                                <div class="absolute bottom-0 left-10 right-0 border-t border-slate-300 dark:border-slate-600"></div>
+
+                                <div class="relative flex h-full items-end justify-around gap-4">
+                                    @foreach ($branchComparison as $index => $compareBranch)
                                         @php
-                                            $cellValue = $compareBranch[$compareRow['key']];
-                                            $isBest = $bestValue !== null && $bestValue > 0 && $cellValue == $bestValue;
+                                            $value = $metric['value']($compareBranch);
+                                            $isSelected = (int) $compareBranch['id'] === (int) ($branchId ?? 0);
                                         @endphp
-                                        <td class="py-2.5 pr-3 font-semibold {{ $isBest ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-800 dark:text-slate-200' }}">
-                                            @if (!empty($compareRow['money']))
-                                                {{ number_format((float) $cellValue, 0, ',', '.') }} đ
-                                            @else
-                                                {{ is_numeric($cellValue) ? number_format((float) $cellValue, 0, ',', '.') : $cellValue }}
-                                            @endif
-                                        </td>
+                                        <a href="{{ route('admin.dashboard', ['branch_id' => $compareBranch['id'], 'filter' => $filter ?? 'week']) }}"
+                                           title="Xem dashboard {{ $compareBranch['name'] }}"
+                                           class="group flex h-full w-full max-w-[6rem] flex-col items-center justify-end">
+                                            <span class="mb-1.5 text-center text-xs font-bold leading-tight {{ $colorOf($index)['text'] }}">{{ $metric['label']($compareBranch) }}</span>
+                                            <span class="block w-full rounded-t-lg transition group-hover:opacity-85 {{ $colorOf($index)['bar'] }} {{ $isSelected ? 'ring-2 ring-offset-2 ring-slate-400 dark:ring-offset-slate-900' : '' }}"
+                                                  style="height: {{ max(1, $value / $axisMax * 100) }}%"></span>
+                                        </a>
                                     @endforeach
-                                </tr>
-                            @endforeach
-                        </tbody>
-                    </table>
+                                </div>
+                            </div>
+
+                            <div class="mt-2 flex justify-around gap-4 pl-10">
+                                @foreach ($branchComparison as $compareBranch)
+                                    <span class="w-full max-w-[6rem] text-center text-xs font-semibold text-slate-700 dark:text-slate-200">{{ $compareBranch['short_name'] }}</span>
+                                @endforeach
+                            </div>
+                        </div>
+                    @endforeach
+                </div>
+
+                {{-- Chi nhánh dẫn đầu + bảng đối chiếu --}}
+                <div class="rounded-2xl border border-slate-200 p-5 dark:border-slate-700">
+                    <div class="rounded-xl border border-emerald-200 bg-emerald-50 p-4 dark:border-emerald-800/60 dark:bg-emerald-950/30">
+                        <p class="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">🏆 Chi nhánh dẫn đầu kỳ này</p>
+                        <p class="mt-1 text-base font-extrabold text-slate-900 dark:text-white">{{ $leader['name'] }}</p>
+                        <p class="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                            Dẫn đầu với <strong>{{ $formatMoney($leader['revenue']) }}</strong>
+                            · <strong>{{ number_format((int) $leader['bowls'], 0, ',', '.') }} bát phở</strong>
+                            ({{ number_format((int) $leader['orders'], 0, ',', '.') }} đơn)
+                        </p>
+                    </div>
+
+                    @php
+                        $compareRows = [
+                            ['label' => 'Doanh thu', 'value' => fn (array $b) => $formatMoney($b['revenue']), 'colored' => true],
+                            ['label' => 'Số bát phở', 'value' => fn (array $b) => number_format((int) $b['bowls'], 0, ',', '.').' bát', 'colored' => true],
+                            ['label' => 'Món bán chạy', 'value' => fn (array $b) => $b['top_item_name'] ? $b['top_item_name'].' ('.$b['top_item_qty'].')' : '—', 'colored' => true],
+                            ['label' => 'Giờ cao điểm', 'value' => fn (array $b) => $b['peak'], 'colored' => false],
+                        ];
+                    @endphp
+                    <dl class="mt-3 divide-y divide-slate-100 text-sm dark:divide-slate-800">
+                        @foreach ($compareRows as $compareRow)
+                            <div class="flex flex-wrap items-center justify-between gap-2 py-3">
+                                <dt class="text-slate-600 dark:text-slate-300">{{ $compareRow['label'] }}{{ $compareRow['colored'] ? ' '.$codes : '' }}</dt>
+                                <dd class="text-right font-bold">
+                                    @foreach ($branchComparison as $index => $compareBranch)
+                                        @if (! $loop->first)
+                                            <span class="font-normal text-slate-400">{{ $compareRow['colored'] ? 'vs' : '/' }}</span>
+                                        @endif
+                                        <span class="{{ $compareRow['colored'] ? $colorOf($index)['text'] : 'text-slate-900 dark:text-white' }}">{{ $compareRow['value']($compareBranch) }}</span>
+                                    @endforeach
+                                </dd>
+                            </div>
+                        @endforeach
+                    </dl>
                 </div>
             </div>
         </section>
+        <script>
+            (() => {
+                const root = document.currentScript.previousElementSibling;
+                const activeClasses = ['bg-white', 'text-indigo-600', 'shadow-sm', 'dark:bg-slate-900', 'dark:text-indigo-400'];
+                const idleClasses = ['text-slate-600', 'hover:text-slate-900', 'dark:text-slate-300'];
+
+                root.querySelectorAll('[data-compare-tab]').forEach((tab) => {
+                    tab.addEventListener('click', () => {
+                        root.querySelectorAll('[data-compare-tab]').forEach((other) => {
+                            const isActive = other === tab;
+                            other.setAttribute('aria-selected', isActive ? 'true' : 'false');
+                            other.classList.remove(...(isActive ? idleClasses : activeClasses));
+                            other.classList.add(...(isActive ? activeClasses : idleClasses));
+                        });
+                        root.querySelectorAll('[data-compare-panel]').forEach((panel) => {
+                            panel.classList.toggle('hidden', panel.dataset.comparePanel !== tab.dataset.compareTab);
+                        });
+                    });
+                });
+            })();
+        </script>
     @endif
 
     {{-- Tầng 3: Đơn hàng gần đây & Chi tiết đơn (full-width) --}}
