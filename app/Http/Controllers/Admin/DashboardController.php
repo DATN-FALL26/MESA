@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Services\Auth\BranchAccessService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -10,6 +11,66 @@ use Illuminate\Support\Facades\Schema;
 
 class DashboardController extends Controller
 {
+    public function __construct(private BranchAccessService $branchAccess) {}
+
+    private function currentUser(Request $request)
+    {
+        return $request->user() ?? auth()->user();
+    }
+
+    private function selectableBranches($user)
+    {
+        if (!Schema::hasTable('branches')) {
+            return collect([(object) ['id' => 1, 'name' => 'Chi nhánh mặc định']]);
+        }
+
+        if ($user && method_exists($this->branchAccess, 'accessibleBranches')) {
+            $accessible = $this->branchAccess->accessibleBranches($user);
+            if ($accessible && count($accessible) > 0) {
+                return collect($accessible);
+            }
+        }
+
+        $q = DB::table('branches');
+        if (Schema::hasColumn('branches', 'status') && class_exists(BranchStatus::class)) {
+            $q->where('status', '!=', BranchStatus::INACTIVE->value ?? 'inactive');
+        }
+
+        return $q->orderBy('id')->get();
+    }
+
+    private function resolveBranchId(Request $request, $user)
+    {
+        if ($request->filled('branch_id')) {
+            $reqBranchId = (int) $request->input('branch_id');
+            if ($user && method_exists($this->branchAccess, 'authorizeBranch')) {
+                $this->branchAccess->authorizeBranch($user, $reqBranchId, [ConstantHelper::PERM_DASHBOARD_VIEW]);
+            }
+            session(['branch_id' => $reqBranchId]);
+
+            return $reqBranchId;
+        }
+
+        foreach (['branch_id', 'active_branch_id', 'selected_branch_id'] as $key) {
+            if (session()->has($key) && session($key)) {
+                return (int) session($key);
+            }
+        }
+
+        if ($user && isset($user->branch_id) && $user->branch_id) {
+            return (int) $user->branch_id;
+        }
+
+        $branches = $this->selectableBranches($user);
+        if ($branches->count() === 1) {
+            $first = $branches->first();
+
+            return (int) (is_object($first) ? $first->id : $first['id']);
+        }
+
+        return $branches->isNotEmpty() ? false : 1;
+    }
+
     private function applyValidOrderScope($query, string $column = 'orders.status')
     {
         $table = str_contains($column, '.') ? explode('.', $column)[0] : 'orders';
@@ -169,16 +230,35 @@ class DashboardController extends Controller
             $filter = 'week';
         }
 
-        $branches = collect();
+        $selectedDateInput = $request->input('date', Carbon::today()->toDateString());
+        try {
+            $selectedDate = Carbon::parse($selectedDateInput)->toDateString();
+        } catch (\Throwable $e) {
+            $selectedDate = Carbon::today()->toDateString();
+        }
+
+        $branches = $this->selectableBranches($user);
         $doanhThu = 0;
         $tongDon = 0;
         $soBatPhoDaBan = 0;
         $monBanChay = null;
         $monItOrder = null;
+
+        $gioBanChay = null;
+        $gioDongKhachDon = 0;
+        $gioItKhach = null;
+        $gioItKhachDon = 0;
+        $monBanChayGioCaoDiem = null;
+        $topMonGioDongKhach = collect();
+
         $chartLabels = [];
         $chartData = [];
+        $hourlyOrderLabels = [];
+        $hourlyOrderData = [];
+
         $donHangs = collect();
         $paymentStats = ['cash' => 0, 'transfer' => 0];
+        $branchComparison = collect();
 
         if (Schema::hasTable('branches')) {
             $branches = DB::table('branches')->orderBy('id')->get();
@@ -192,19 +272,21 @@ class DashboardController extends Controller
         $hasBranchOnOrders = Schema::hasTable('orders') && Schema::hasColumn('orders', 'branch_id');
         $amountCol = $this->resolveOrderAmountColumn();
 
+        // 1. Doanh thu & Tổng đơn theo ngày đã chọn
         if (Schema::hasTable('orders')) {
-            $todayQuery = DB::table('orders')->whereDate('orders.created_at', Carbon::today());
+            $dayQuery = DB::table('orders')->whereDate('orders.created_at', $selectedDate);
             if ($hasBranchOnOrders) {
-                $todayQuery->where('orders.branch_id', $branchId);
+                $dayQuery->where('orders.branch_id', $branchId);
             }
-            $this->applyValidOrderScope($todayQuery, 'orders.status');
+            $this->applyValidOrderScope($dayQuery, 'orders.status');
 
-            $tongDon = (int) ((clone $todayQuery)->count() ?? 0);
+            $tongDon = (int) ((clone $dayQuery)->count() ?? 0);
             if ($amountCol) {
-                $doanhThu = (float) ((clone $todayQuery)->sum('orders.' . $amountCol) ?? 0);
+                $doanhThu = (float) ((clone $dayQuery)->sum('orders.' . $amountCol) ?? 0);
             }
         }
 
+        // 2. Số bát phở đã bán theo ngày đã chọn
         if (Schema::hasTable('order_items') && Schema::hasTable('menu_items')) {
             $qtyCol = Schema::hasColumn('order_items', 'quantity') ? 'order_items.quantity' : '1';
             $hasOrderItemsCreatedAt = Schema::hasColumn('order_items', 'created_at');
@@ -223,23 +305,24 @@ class DashboardController extends Controller
                 if ($hasBranchOnOrders) {
                     $phoQuery->where('orders.branch_id', $branchId);
                 }
-                if ($hasOrderItemsCreatedAt) {
-                    $phoQuery->whereDate('order_items.created_at', Carbon::today());
-                } elseif (Schema::hasColumn('orders', 'created_at')) {
-                    $phoQuery->whereDate('orders.created_at', Carbon::today());
+                if (Schema::hasColumn('orders', 'created_at')) {
+                    $phoQuery->whereDate('orders.created_at', $selectedDate);
+                } elseif ($hasOrderItemsCreatedAt) {
+                    $phoQuery->whereDate('order_items.created_at', $selectedDate);
                 }
             } else {
                 if (Schema::hasColumn('order_items', 'branch_id')) {
                     $phoQuery->where('order_items.branch_id', $branchId);
                 }
                 if ($hasOrderItemsCreatedAt) {
-                    $phoQuery->whereDate('order_items.created_at', Carbon::today());
+                    $phoQuery->whereDate('order_items.created_at', $selectedDate);
                 }
             }
 
             $soBatPhoDaBan = (int) ($phoQuery->sum(DB::raw($qtyCol)) ?? 0);
         }
 
+        // 3. Món ăn bán chạy / ít được lên món
         if (Schema::hasTable('order_items') && Schema::hasTable('menu_items')) {
             $itemQuery = DB::table('order_items')
                 ->join('menu_items', 'order_items.menu_item_id', '=', 'menu_items.id');
@@ -282,8 +365,103 @@ class DashboardController extends Controller
             }
         }
 
+        // 4. Giờ đông khách, giờ ít khách, top món giờ cao điểm & lượng đơn theo giờ
+        if (Schema::hasTable('orders') && Schema::hasColumn('orders', 'created_at')) {
+            $metricSelect = $amountCol
+                ? DB::raw('SUM(COALESCE(orders.' . $amountCol . ', 0)) as metric_val, COUNT(*) as order_count')
+                : DB::raw('COUNT(*) as metric_val, COUNT(*) as order_count');
+
+            $buildHourlyQuery = function (bool $filterByDate) use ($branchId, $hasBranchOnOrders, $selectedDate, $metricSelect) {
+                $q = DB::table('orders')
+                    ->select(DB::raw('HOUR(orders.created_at) as order_hour'), $metricSelect);
+                if ($hasBranchOnOrders) {
+                    $q->where('orders.branch_id', $branchId);
+                }
+                if ($filterByDate) {
+                    $q->whereDate('orders.created_at', $selectedDate);
+                }
+                $this->applyValidOrderScope($q, 'orders.status');
+
+                return $q->groupBy(DB::raw('HOUR(orders.created_at)'))
+                    ->get()
+                    ->keyBy(fn ($row) => (int) $row->order_hour);
+            };
+
+            $useDateFilterForHours = true;
+            $hourlyRows = $buildHourlyQuery(true);
+            if ($hourlyRows->isEmpty()) {
+                $useDateFilterForHours = false;
+                $hourlyRows = $buildHourlyQuery(false);
+            }
+
+            // Dữ liệu biểu đồ cột Lượng Đơn Theo Giờ (06:00 -> 22:00 hoặc toàn bộ giờ có đơn)
+            for ($h = 6; $h <= 22; $h++) {
+                $hourlyOrderLabels[] = sprintf('%02d:00', $h);
+                $row = $hourlyRows->get($h);
+                $hourlyOrderData[] = $row ? (int) $row->order_count : 0;
+            }
+
+            if ($hourlyRows->isNotEmpty()) {
+                $peakRow = $hourlyRows->sortByDesc('metric_val')->first();
+                if ($peakRow && (float) $peakRow->metric_val > 0) {
+                    $peakHour = (int) $peakRow->order_hour;
+                    $gioBanChay = sprintf('%02d:00 - %02d:59', $peakHour, $peakHour);
+                    $gioDongKhachDon = (int) $peakRow->order_count;
+
+                    if (Schema::hasTable('order_items') && Schema::hasTable('menu_items') && Schema::hasColumn('order_items', 'order_id')) {
+                        $qtyCol = Schema::hasColumn('order_items', 'quantity') ? 'order_items.quantity' : '1';
+                        $peakItemQuery = DB::table('order_items')
+                            ->join('menu_items', 'order_items.menu_item_id', '=', 'menu_items.id')
+                            ->join('orders', 'order_items.order_id', '=', 'orders.id')
+                            ->whereRaw('HOUR(orders.created_at) = ?', [$peakHour]);
+
+                        if ($hasBranchOnOrders) {
+                            $peakItemQuery->where('orders.branch_id', $branchId);
+                        }
+                        if ($useDateFilterForHours) {
+                            $peakItemQuery->whereDate('orders.created_at', $selectedDate);
+                        }
+                        $this->applyValidOrderScope($peakItemQuery, 'orders.status');
+
+                        $peakItemsList = $peakItemQuery
+                            ->select('menu_items.name', DB::raw("SUM($qtyCol) as total_qty"))
+                            ->groupBy('menu_items.id', 'menu_items.name')
+                            ->orderByDesc('total_qty')
+                            ->limit(5)
+                            ->get()
+                            ->map(fn ($d) => (object) [
+                                'name' => $d->name,
+                                'total_qty' => (int) $d->total_qty,
+                            ]);
+
+                        $topMonGioDongKhach = $peakItemsList;
+                        if ($peakItemsList->isNotEmpty()) {
+                            $monBanChayGioCaoDiem = $peakItemsList->first();
+                        }
+                    }
+                }
+
+                // Giờ ít khách trong khung mở cửa 06:00 - 22:00 (ưu tiên giờ có đơn thấp nhất > 0 nếu có, hoặc giờ thấp nhất trong ngày)
+                $activeOpenRows = collect(range(6, 22))
+                    ->map(fn ($h) => $hourlyRows->get($h))
+                    ->filter(fn ($r) => $r && (int) $r->order_count > 0);
+
+                $lowRow = $activeOpenRows->isNotEmpty()
+                    ? $activeOpenRows->sortBy('order_count')->first()
+                    : null;
+
+                if ($lowRow) {
+                    $lowHour = (int) $lowRow->order_hour;
+                    $gioItKhach = sprintf('%02d:00 - %02d:59', $lowHour, $lowHour);
+                    $gioItKhachDon = (int) $lowRow->order_count;
+                }
+            }
+        }
+
+        // 5. Biểu đồ doanh thu theo Tuần / Tháng / Năm
+        $anchorDate = Carbon::parse($selectedDate);
         if ($filter === 'year') {
-            $year = Carbon::now()->year;
+            $year = $anchorDate->year;
             for ($m = 1; $m <= 12; $m++) {
                 $chartLabels[] = 'Tháng ' . $m;
                 $val = 0;
@@ -302,10 +480,9 @@ class DashboardController extends Controller
                 $chartData[] = $val;
             }
         } elseif ($filter === 'month') {
-            $now = Carbon::now();
-            $year = $now->year;
-            $month = $now->month;
-            $daysInMonth = $now->daysInMonth;
+            $year = $anchorDate->year;
+            $month = $anchorDate->month;
+            $daysInMonth = $anchorDate->daysInMonth;
             $weekNum = 1;
 
             for ($startDay = 1; $startDay <= $daysInMonth; $startDay += 7) {
@@ -331,7 +508,7 @@ class DashboardController extends Controller
             }
         } else {
             $dayNames = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ Nhật'];
-            $startOfWeek = Carbon::now()->startOfWeek(Carbon::MONDAY);
+            $startOfWeek = (clone $anchorDate)->startOfWeek(Carbon::MONDAY);
 
             for ($i = 0; $i < 7; $i++) {
                 $date = (clone $startOfWeek)->addDays($i);
@@ -351,14 +528,43 @@ class DashboardController extends Controller
             }
         }
 
+        // 6. Đơn hàng gần đây + tóm tắt món từng đơn
         if (Schema::hasTable('orders')) {
             $orderQuery = DB::table('orders')->orderByDesc('orders.created_at')->limit(5);
             if ($hasBranchOnOrders) {
                 $orderQuery->where('orders.branch_id', $branchId);
             }
-            $donHangs = $orderQuery->get();
+            $rawOrders = $orderQuery->get();
+
+            $itemsByOrder = collect();
+            if ($rawOrders->isNotEmpty() && Schema::hasTable('order_items') && Schema::hasTable('menu_items') && Schema::hasColumn('order_items', 'order_id')) {
+                $orderIds = $rawOrders->pluck('id')->all();
+                $qtyCol = Schema::hasColumn('order_items', 'quantity') ? 'order_items.quantity' : '1';
+                $rows = DB::table('order_items')
+                    ->join('menu_items', 'order_items.menu_item_id', '=', 'menu_items.id')
+                    ->whereIn('order_items.order_id', $orderIds)
+                    ->select('order_items.order_id', 'menu_items.name', DB::raw("SUM($qtyCol) as qty"))
+                    ->groupBy('order_items.order_id', 'menu_items.id', 'menu_items.name')
+                    ->get();
+
+                $itemsByOrder = $rows->groupBy('order_id');
+            }
+
+            $donHangs = $rawOrders->map(function ($o) use ($itemsByOrder) {
+                $orderItems = $itemsByOrder->get($o->id, collect());
+                $parts = $orderItems->map(fn ($it) => $it->name . ' (x' . (int) $it->qty . ')')->all();
+                $summary = '';
+                if (!empty($parts)) {
+                    $shown = array_slice($parts, 0, 4);
+                    $summary = implode(', ', $shown) . (count($parts) > 4 ? '...' : '');
+                }
+                $o->items_summary = $summary;
+
+                return $o;
+            });
         }
 
+        // 7. Cơ cấu phương thức thanh toán
         if (Schema::hasTable('payments')) {
             $pq = DB::table('payments');
             if (Schema::hasColumn('payments', 'branch_id')) {
@@ -382,23 +588,185 @@ class DashboardController extends Controller
             $paymentStats['transfer'] = (float) ((clone $oq)->whereIn('orders.payment_method', ['transfer', 'qr', 'banking'])->sum('orders.' . $amountCol) ?? 0);
         }
 
+        // 8. So sánh giữa các chi nhánh trong ngày đã chọn
+        if (Schema::hasTable('orders')) {
+            $phoQtyExpr = (Schema::hasTable('order_items') && Schema::hasTable('menu_items'))
+                ? (Schema::hasColumn('order_items', 'quantity') ? 'order_items.quantity' : '1')
+                : null;
+
+            foreach ($branches as $b) {
+                $bId = is_object($b) ? ($b->id ?? null) : ($b['id'] ?? null);
+                $bName = is_object($b) ? ($b->name ?? ('Chi nhánh #' . $bId)) : ($b['name'] ?? ('Chi nhánh #' . $bId));
+                if (!$bId) {
+                    continue;
+                }
+
+                $bOrders = DB::table('orders')->whereDate('orders.created_at', $selectedDate);
+                if ($hasBranchOnOrders) {
+                    $bOrders->where('orders.branch_id', $bId);
+                }
+                $this->applyValidOrderScope($bOrders, 'orders.status');
+
+                $bOrderCount = (int) ((clone $bOrders)->count() ?? 0);
+                $bRevenue = $amountCol ? (float) ((clone $bOrders)->sum('orders.' . $amountCol) ?? 0) : 0.0;
+
+                $bPhoCount = 0;
+                if ($phoQtyExpr && Schema::hasColumn('order_items', 'order_id')) {
+                    $bPhoQuery = DB::table('order_items')
+                        ->join('menu_items', 'order_items.menu_item_id', '=', 'menu_items.id')
+                        ->join('orders', 'order_items.order_id', '=', 'orders.id')
+                        ->whereDate('orders.created_at', $selectedDate)
+                        ->where(function ($q) {
+                            $q->whereRaw('LOWER(menu_items.name) LIKE ?', ['%phở%'])
+                                ->orWhereRaw('LOWER(menu_items.name) LIKE ?', ['%pho%']);
+                        });
+
+                    if ($hasBranchOnOrders) {
+                        $bPhoQuery->where('orders.branch_id', $bId);
+                    }
+                    $this->applyValidOrderScope($bPhoQuery, 'orders.status');
+                    $bPhoCount = (int) ($bPhoQuery->sum(DB::raw($phoQtyExpr)) ?? 0);
+                }
+
+                $branchComparison->push((object) [
+                    'id' => (int) $bId,
+                    'name' => $bName,
+                    'is_current' => (int) $bId === (int) $branchId,
+                    'revenue' => $bRevenue,
+                    'orders_count' => $bOrderCount,
+                    'pho_count' => $bPhoCount,
+                ]);
+            }
+        }
+
         return view('admin.dashboard', compact(
             'branches',
             'branchId',
             'filter',
+            'selectedDate',
             'doanhThu',
             'tongDon',
             'soBatPhoDaBan',
             'monBanChay',
             'monItOrder',
+            'gioBanChay',
+            'gioDongKhachDon',
+            'gioItKhach',
+            'gioItKhachDon',
+            'monBanChayGioCaoDiem',
+            'topMonGioDongKhach',
             'chartLabels',
             'chartData',
+            'hourlyOrderLabels',
+            'hourlyOrderData',
             'donHangs',
-            'paymentStats'
+            'paymentStats',
+            'branchComparison'
         ));
     }
 
-    public function orderDetail($id)
+    public function dayDetail(Request $request)
+    {
+        $user = $this->currentUser($request);
+        $branchId = $this->resolveBranchId($request, $user);
+        abort_if($branchId === false, 422, 'Vui lòng chọn chi nhánh trước khi xem chi tiết ngày.');
+
+        $dateInput = $request->input('date', Carbon::today()->toDateString());
+        try {
+            $date = Carbon::parse($dateInput)->toDateString();
+        } catch (\Throwable $e) {
+            $date = Carbon::today()->toDateString();
+        }
+
+        $hasBranchOnOrders = Schema::hasTable('orders') && Schema::hasColumn('orders', 'branch_id');
+        $amountCol = $this->resolveOrderAmountColumn();
+
+        $revenue = 0.0;
+        $ordersCount = 0;
+        $ordersList = collect();
+        $hourly = [];
+
+        if (Schema::hasTable('orders')) {
+            $baseQuery = DB::table('orders')->whereDate('orders.created_at', $date);
+            if ($hasBranchOnOrders) {
+                $baseQuery->where('orders.branch_id', $branchId);
+            }
+            $this->applyValidOrderScope($baseQuery, 'orders.status');
+
+            $ordersCount = (int) ((clone $baseQuery)->count() ?? 0);
+            if ($amountCol) {
+                $revenue = (float) ((clone $baseQuery)->sum('orders.' . $amountCol) ?? 0);
+            }
+
+            $ordersList = (clone $baseQuery)
+                ->orderByDesc('orders.created_at')
+                ->limit(20)
+                ->get()
+                ->map(function ($o) use ($amountCol) {
+                    return [
+                        'id' => $o->id,
+                        'code' => $o->order_code ?? $o->code ?? ('#' . $o->id),
+                        'status' => $o->status ?? 'completed',
+                        'payment_method' => $o->payment_method ?? null,
+                        'total_amount' => $amountCol ? (float) ($o->{$amountCol} ?? 0) : 0.0,
+                        'created_at' => $o->created_at,
+                    ];
+                });
+
+            $hourRows = (clone $baseQuery)
+                ->select(
+                    DB::raw('HOUR(orders.created_at) as hr'),
+                    DB::raw('COUNT(*) as cnt'),
+                    DB::raw($amountCol ? 'SUM(COALESCE(orders.' . $amountCol . ', 0)) as rev' : '0 as rev')
+                )
+                ->groupBy(DB::raw('HOUR(orders.created_at)'))
+                ->orderBy('hr')
+                ->get();
+
+            foreach ($hourRows as $r) {
+                $h = (int) $r->hr;
+                $hourly[] = [
+                    'hour_label' => sprintf('%02d:00 - %02d:59', $h, $h),
+                    'orders_count' => (int) $r->cnt,
+                    'revenue' => (float) $r->rev,
+                ];
+            }
+        }
+
+        $topDishes = [];
+        if (Schema::hasTable('order_items') && Schema::hasTable('menu_items') && Schema::hasColumn('order_items', 'order_id')) {
+            $qtyCol = Schema::hasColumn('order_items', 'quantity') ? 'order_items.quantity' : '1';
+            $dishQuery = DB::table('order_items')
+                ->join('menu_items', 'order_items.menu_item_id', '=', 'menu_items.id')
+                ->join('orders', 'order_items.order_id', '=', 'orders.id')
+                ->whereDate('orders.created_at', $date);
+
+            if ($hasBranchOnOrders) {
+                $dishQuery->where('orders.branch_id', $branchId);
+            }
+            $this->applyValidOrderScope($dishQuery, 'orders.status');
+
+            $topDishes = $dishQuery
+                ->select('menu_items.name', DB::raw("SUM($qtyCol) as qty"))
+                ->groupBy('menu_items.id', 'menu_items.name')
+                ->orderByDesc('qty')
+                ->limit(10)
+                ->get()
+                ->map(fn ($d) => ['name' => $d->name, 'qty' => (int) $d->qty]);
+        }
+
+        return response()->json([
+            'date' => $date,
+            'branch_id' => (int) $branchId,
+            'revenue' => $revenue,
+            'orders_count' => $ordersCount,
+            'hourly' => $hourly,
+            'top_dishes' => $topDishes,
+            'orders' => $ordersList,
+        ]);
+    }
+
+    public function orderDetail(Request $request, $id)
     {
         if (!Schema::hasTable('orders')) {
             return response()->json(['message' => 'Không tìm thấy bảng orders'], 404);
@@ -733,20 +1101,23 @@ class DashboardController extends Controller
 
     public function getFoodStorageReport(Request $request)
     {
-        $branchId = session('current_branch_id', $request->input('branch_id', 1));
-        $ingredients = collect();
+        $branchId = $this->resolveBranchId($request, $this->currentUser($request));
+        abort_if($branchId === false, 422, 'Vui lòng chọn chi nhánh trước khi xem báo cáo tồn kho.');
 
-        if (Schema::hasTable('ingredients')) {
-            $query = DB::table('ingredients');
-            if ($branchId && Schema::hasColumn('ingredients', 'branch_id')) {
-                $query->where('branch_id', $branchId);
-            }
-            $ingredients = $query->select('name', 'stock_quantity', 'unit', 'quality_status')->get();
-        }
+        $alertService = app(\App\Services\Inventory\StockAlertService::class);
+        $summary = $alertService->getAlertSummary((int) $branchId);
+        $overview = $alertService->getBranchStockOverview((int) $branchId, [
+            'search' => $request->query('search'),
+            'type' => $request->query('type'),
+            'status_filter' => $request->query('status_filter'),
+        ], 100);
 
         return response()->json([
             'status' => 'success',
-            'data' => $ingredients,
+            'data' => [
+                'summary' => $summary,
+                'items' => $overview->items(),
+            ],
         ]);
     }
 }

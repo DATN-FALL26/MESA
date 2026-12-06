@@ -89,6 +89,7 @@ Route::get('/dashboard', [PublicDashboardController::class, 'show'])->name('dash
 
 // Trang public dashboard qua QR code hoặc link ngoài
 Route::get('/public-dashboard', [PublicDashboardController::class, 'show'])->name('public.dashboard');
+Route::get('/dashboard/day-detail', [DashboardController::class, 'dayDetail'])->name('admin.dashboard.day-detail');
 
 /*
 |--------------------------------------------------------------------------
