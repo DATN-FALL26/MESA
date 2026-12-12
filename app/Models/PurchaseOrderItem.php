@@ -16,6 +16,12 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string $quantity
  * @property string $unit_price
  * @property string $received_qty
+ * @property string $loss_qty
+ * @property string $net_received_qty
+ * @property string $loss_rate
+ * @property string|null $loss_note
+ * @property string|null $batch_no
+ * @property string|null $expiry_date
  * @property CarbonInterface|null $created_at
  * @property CarbonInterface|null $updated_at
  * @property-read PurchaseOrder $purchaseOrder
@@ -36,6 +42,9 @@ class PurchaseOrderItem extends Model
             'quantity' => 'decimal:3',
             'unit_price' => 'decimal:2',
             'received_qty' => 'decimal:3',
+            'loss_qty' => 'decimal:3',
+            'net_received_qty' => 'decimal:3',
+            'loss_rate' => 'decimal:2',
         ];
     }
 

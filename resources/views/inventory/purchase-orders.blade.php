@@ -158,7 +158,6 @@
                             <th class="py-3 px-4">Nhà cung cấp</th>
                             <th class="py-3 px-4">Cơ sở & Kho nhận</th>
                             <th class="py-3 px-4 text-center">Trạng thái</th>
-                            <th class="py-3 px-4 text-center">Nguồn tạo</th>
                             <th class="py-3 px-4 text-right">Tổng tiền dự kiến</th>
                             <th class="py-3 px-4">Người tạo & Ngày lập</th>
                             <th class="py-3 px-4 text-right">Thao tác</th>
@@ -166,7 +165,7 @@
                     </thead>
                     <tbody id="po-table-body" class="divide-y divide-slate-100 text-slate-700">
                         <tr>
-                            <td colspan="8" class="py-12 text-center text-slate-400">
+                            <td colspan="7" class="py-12 text-center text-slate-400">
                                 <div class="inline-flex items-center gap-2">
                                     <svg class="w-4 h-4 animate-spin text-indigo-600" fill="none" viewBox="0 0 24 24">
                                         <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
@@ -291,7 +290,6 @@
                 <div class="flex flex-wrap items-center gap-2.5">
                     <span id="detail-po-no" class="font-bold text-sm text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-md">PO</span>
                     <span id="detail-po-status-badge"></span>
-                    <span id="detail-po-source-badge"></span>
                     <span id="detail-po-rejected-badge" class="hidden"></span>
                     <span id="detail-po-created-at" class="text-[11px] text-slate-500"></span>
                 </div>
@@ -369,7 +367,9 @@
                                     <th class="py-2.5 px-3 text-left font-semibold">Nguyên vật liệu</th>
                                     <th class="py-2.5 px-3 text-right font-semibold">Đơn vị</th>
                                     <th class="py-2.5 px-3 text-right font-semibold">SL đặt</th>
-                                    <th class="py-2.5 px-3 text-right font-semibold">Thực nhận</th>
+                                    <th class="py-2.5 px-3 text-right font-semibold">SL nhận NCC</th>
+                                    <th class="py-2.5 px-3 text-right font-semibold">Hao hụt</th>
+                                    <th class="py-2.5 px-3 text-right font-semibold">Thực nhập kho</th>
                                     <th class="py-2.5 px-3 text-right font-semibold">Đơn giá</th>
                                     <th class="py-2.5 px-3 text-right font-semibold">Thành tiền</th>
                                     <th class="py-2.5 px-3 text-left font-semibold">Số lô / HSD</th>
@@ -378,8 +378,16 @@
                             <tbody id="detail-po-items-body" class="divide-y divide-slate-100">
                             </tbody>
                             <tfoot class="bg-slate-50/70 border-t border-slate-200">
+                                <tr id="detail-po-loss-summary-row" class="hidden bg-amber-50/60 border-b border-amber-100">
+                                    <td colspan="4" class="py-2 px-3 text-right font-semibold text-amber-800">Tổng hao hụt / Thực nhập kho:</td>
+                                    <td class="py-2 px-3 text-right font-bold text-amber-700" id="detail-po-total-loss">0</td>
+                                    <td class="py-2 px-3 text-right font-bold text-emerald-700" id="detail-po-total-net">0</td>
+                                    <td class="py-2 px-3 text-right text-[11px] text-amber-700">Giá trị hao hụt:</td>
+                                    <td class="py-2 px-3 text-right font-bold text-amber-700" id="detail-po-total-loss-value">0 đ</td>
+                                    <td></td>
+                                </tr>
                                 <tr>
-                                    <td colspan="5" class="py-2.5 px-3 font-bold text-right text-slate-700">Tổng giá trị đặt hàng:</td>
+                                    <td colspan="7" class="py-2.5 px-3 font-bold text-right text-slate-700">Tổng giá trị đặt hàng:</td>
                                     <td class="py-2.5 px-3 font-bold text-right text-indigo-700" id="detail-po-total">0 đ</td>
                                     <td></td>
                                 </tr>
@@ -418,11 +426,11 @@
 
     <!-- MODAL 3: XÁC NHẬN NHẬP KHO (RECEIVE GOODS MODAL) -->
     <div id="modal-receive-po" class="fixed inset-0 z-50 hidden overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-        <div class="bg-white w-full max-w-4xl rounded-2xl shadow-xl border border-slate-200 overflow-hidden my-8">
+        <div class="bg-white w-full max-w-6xl rounded-2xl shadow-xl border border-slate-200 overflow-hidden my-8">
             <div class="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-emerald-50/50">
                 <div>
-                    <h3 class="text-sm font-bold text-emerald-950">Kiểm Nhận Hàng, Nhập Hạn Sử Dụng & Ghi Sổ Kho</h3>
-                    <p class="text-xs text-emerald-700" id="receive-po-subheading">Xác nhận số lượng thực nhận, số lô và hạn dùng để hệ thống theo dõi FEFO</p>
+                    <h3 class="text-sm font-bold text-emerald-950">Kiểm Nhận Hàng, Hao Hụt, Hạn Sử Dụng &amp; Ghi Sổ Kho</h3>
+                    <p class="text-xs text-emerald-700" id="receive-po-subheading">Xác nhận số lượng nhận, hao hụt sơ chế dự kiến, số lô và hạn dùng để hệ thống theo dõi tồn kho chính xác</p>
                 </div>
                 <button type="button" onclick="closeReceivePoModal()" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
                     <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
@@ -434,14 +442,16 @@
             <form id="form-receive-po" onsubmit="submitReceivePo(event)" class="p-6 space-y-4">
                 <input type="hidden" id="receive-po-id">
 
-                <div class="border border-slate-200 rounded-xl overflow-hidden">
+                <div class="border border-slate-200 rounded-xl overflow-x-auto">
                     <table class="w-full text-xs">
                         <thead class="bg-slate-50 text-slate-500 border-b border-slate-200">
                             <tr>
-                                <th class="py-2.5 px-3 text-left font-semibold">Nguyên vật liệu</th>
-                                <th class="py-2.5 px-3 text-right font-semibold w-24">SL Đặt</th>
+                                <th class="py-2.5 px-3 text-left font-semibold min-w-[180px]">Nguyên vật liệu</th>
+                                <th class="py-2.5 px-3 text-right font-semibold w-20">SL Đặt</th>
                                 <th class="py-2.5 px-3 text-right font-semibold w-28">SL Nhận *</th>
-                                <th class="py-2.5 px-3 text-right font-semibold w-28">Đơn giá (VND)</th>
+                                <th class="py-2.5 px-3 text-right font-semibold w-32">Hao hụt sơ chế</th>
+                                <th class="py-2.5 px-3 text-right font-semibold w-28">Thực nhập kho</th>
+                                <th class="py-2.5 px-3 text-right font-semibold w-32">Đơn giá (VND)</th>
                                 <th class="py-2.5 px-3 text-left font-semibold w-32">Số lô (Tùy chọn)</th>
                                 <th class="py-2.5 px-3 text-left font-semibold w-36">Hạn sử dụng (HSD) *</th>
                             </tr>
@@ -451,9 +461,9 @@
                     </table>
                 </div>
 
-                <div class="p-3 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-800">
-                    <p class="font-semibold">Lưu ý nghiệp vụ Lô & Hạn sử dụng:</p>
-                    <p>Hệ thống tự động khởi tạo Lô hàng (`stock_batches`) tương ứng với HSD vừa nhập để kích hoạt cảnh báo hết hạn và cơ chế tự động trừ kho theo lô hết hạn trước (FEFO).</p>
+                <div class="p-3 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-800 space-y-1">
+                    <p class="font-semibold">Lưu ý nghiệp vụ Hao hụt &amp; Lô hàng:</p>
+                    <p>Ví dụ: Nhập <strong>5 kg</strong> từ NCC nhưng hao hụt sơ chế dự kiến <strong>0.5 kg</strong> (10%) → Hệ thống chỉ cộng <strong>4.5 kg</strong> vào tồn kho &amp; lô hàng (`stock_batches`) và tự động quy đổi đơn giá vốn theo lượng thực dùng.</p>
                 </div>
 
                 <div class="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
@@ -560,7 +570,7 @@
             const tbody = document.getElementById('po-table-body');
             tbody.innerHTML = `
                 <tr>
-                    <td colspan="8" class="py-12 text-center text-slate-400">
+                    <td colspan="7" class="py-12 text-center text-slate-400">
                         <div class="inline-flex items-center gap-2">
                             <svg class="w-4 h-4 animate-spin text-indigo-600" fill="none" viewBox="0 0 24 24">
                                 <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
@@ -587,7 +597,7 @@
                 console.error(err);
                 tbody.innerHTML = `
                     <tr>
-                        <td colspan="8" class="py-8 text-center text-rose-500 font-medium">
+                        <td colspan="7" class="py-8 text-center text-rose-500 font-medium">
                             Đã xảy ra lỗi khi tải danh sách PO. Vui lòng thử lại!
                         </td>
                     </tr>
@@ -600,7 +610,7 @@
             if (orders.length === 0) {
                 tbody.innerHTML = `
                     <tr>
-                        <td colspan="8" class="py-12 text-center text-slate-400">
+                        <td colspan="7" class="py-12 text-center text-slate-400">
                             Không tìm thấy đơn nhập hàng nào phù hợp bộ lọc.
                         </td>
                     </tr>
@@ -613,9 +623,6 @@
                 const returnedBadge = (po.status === 'draft' && po.approval_status === 'rejected')
                     ? `<div class="mt-1"><span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">Bị trả lại</span></div>`
                     : '';
-                const sourceBadge = po.source === 'ai_suggestion'
-                    ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-50 text-purple-700 border border-purple-200">🤖 AI Suggestion</span>`
-                    : `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-600">Thủ công</span>`;
 
                 const totalFormatted = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(po.total_amount || 0);
 
@@ -667,7 +674,6 @@
                             <div class="text-[11px] text-slate-500">${escapeHtml(po.warehouse_name || 'Kho chính')}</div>
                         </td>
                         <td class="py-3 px-4 text-center">${statusBadge}${returnedBadge}</td>
-                        <td class="py-3 px-4 text-center">${sourceBadge}</td>
                         <td class="py-3 px-4 text-right font-semibold text-slate-900">${totalFormatted}</td>
                         <td class="py-3 px-4">
                             <div class="text-slate-800">${escapeHtml(po.creator_name || 'Hệ thống')}</div>
@@ -919,9 +925,6 @@
 
             document.getElementById('detail-po-no').textContent = po.po_no;
             document.getElementById('detail-po-status-badge').innerHTML = getStatusBadge(po.status, po.status_label);
-            document.getElementById('detail-po-source-badge').innerHTML = po.source === 'ai_suggestion'
-                ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-700 border border-purple-200">🤖 ${escapeHtml(po.source_label || 'Đề xuất từ AI')}</span>`
-                : `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600">${escapeHtml(po.source_label || 'Thủ công')}</span>`;
 
             const rejectedBadge = document.getElementById('detail-po-rejected-badge');
             if (po.status === 'draft' && po.approval_status === 'rejected') {
@@ -1143,24 +1146,64 @@
         function renderDetailItems(po) {
             const tbody = document.getElementById('detail-po-items-body');
             const isReceived = po.status === 'received';
+            let hasAnyLoss = false;
+            let totalLossQty = 0;
+            let totalNetQty = 0;
+            let totalLossValue = 0;
 
             tbody.innerHTML = (po.items || []).map(item => {
                 const ordered = parseFloat(item.quantity) || 0;
                 const received = parseFloat(item.received_qty) || 0;
+                const lossQty = parseFloat(item.loss_qty) || 0;
+                const netQty = item.net_received_qty !== undefined && item.net_received_qty !== null
+                    ? parseFloat(item.net_received_qty)
+                    : Math.max(0, received - lossQty);
+                const lossRate = parseFloat(item.loss_rate) || (received > 0 ? (lossQty / received) * 100 : 0);
+                const unitPrice = parseFloat(item.unit_price) || 0;
+                const effectiveUnitCost = parseFloat(item.effective_unit_cost) || (netQty > 0 ? (received * unitPrice) / netQty : unitPrice);
+
+                if (lossQty > 0) {
+                    hasAnyLoss = true;
+                    totalLossQty += lossQty;
+                    totalLossValue += (lossQty * unitPrice);
+                }
+                if (isReceived || received > 0) {
+                    totalNetQty += netQty;
+                }
+
                 let receivedCell = `<span class="font-semibold text-slate-400">-</span>`;
+                let lossCell = `<span class="text-slate-400">-</span>`;
+                let netCell = `<span class="font-semibold text-slate-400">-</span>`;
 
                 if (isReceived) {
                     const diff = received - ordered;
                     if (Math.abs(diff) < 0.0001) {
-                        receivedCell = `<span class="font-semibold text-emerald-600">${received}</span> <span class="text-[10px] text-emerald-600">(Đủ)</span>`;
+                        receivedCell = `<span class="font-semibold text-emerald-600">${formatQty(received)}</span> <span class="text-[10px] text-emerald-600">(Đủ)</span>`;
                     } else if (diff < 0) {
-                        receivedCell = `<span class="font-semibold text-amber-600">${received}</span> <span class="text-[10px] text-amber-600">(Thiếu ${Math.abs(diff).toFixed(2)})</span>`;
+                        receivedCell = `<span class="font-semibold text-amber-600">${formatQty(received)}</span> <span class="text-[10px] text-amber-600">(Thiếu ${formatQty(Math.abs(diff))})</span>`;
                     } else {
-                        receivedCell = `<span class="font-semibold text-blue-600">${received}</span> <span class="text-[10px] text-blue-600">(Dư +${diff.toFixed(2)})</span>`;
+                        receivedCell = `<span class="font-semibold text-blue-600">${formatQty(received)}</span> <span class="text-[10px] text-blue-600">(Dư +${formatQty(diff)})</span>`;
+                    }
+
+                    if (lossQty > 0) {
+                        lossCell = `
+                            <div class="font-semibold text-amber-700">${formatQty(lossQty)}</div>
+                            <div class="text-[10px] text-amber-600">-${lossRate.toFixed(1)}%</div>
+                            ${item.loss_note ? `<div class="text-[10px] text-slate-500 italic truncate max-w-[120px] ml-auto" title="${escapeHtml(item.loss_note)}">${escapeHtml(item.loss_note)}</div>` : ''}
+                        `;
+                        netCell = `<span class="font-bold text-emerald-700">${formatQty(netQty)}</span>`;
+                    } else {
+                        lossCell = `<span class="text-slate-400">0</span>`;
+                        netCell = `<span class="font-semibold text-emerald-700">${formatQty(netQty)}</span>`;
                     }
                 } else if (received > 0) {
-                    receivedCell = `<span class="font-semibold text-emerald-600">${received}</span>`;
+                    receivedCell = `<span class="font-semibold text-emerald-600">${formatQty(received)}</span>`;
+                    netCell = `<span class="font-semibold text-emerald-600">${formatQty(netQty)}</span>`;
                 }
+
+                const priceHtml = (isReceived && lossQty > 0 && Math.abs(effectiveUnitCost - unitPrice) > 0.01)
+                    ? `<div>${new Intl.NumberFormat('vi-VN').format(unitPrice)} đ</div><div class="text-[10px] text-amber-700 font-medium" title="Giá vốn thực tế sau khi tính hao hụt">Thực: ${new Intl.NumberFormat('vi-VN').format(Math.round(effectiveUnitCost))} đ</div>`
+                    : `${new Intl.NumberFormat('vi-VN').format(unitPrice)} đ`;
 
                 const batchInfo = (item.batch_no || item.expiry_date)
                     ? `<div class="text-[11px] text-slate-700 font-mono">${escapeHtml(item.batch_no || 'Tự sinh')}</div><div class="text-[10px] text-slate-400">HSD: ${escapeHtml(item.expiry_date || '-')}</div>`
@@ -1172,17 +1215,35 @@
                             <span class="font-bold text-slate-800">${escapeHtml(item.ingredient_sku || '')}</span> - ${escapeHtml(item.ingredient_name || '')}
                         </td>
                         <td class="py-2.5 px-3 text-right text-slate-500">${escapeHtml(item.base_uom || '')}</td>
-                        <td class="py-2.5 px-3 text-right font-medium">${ordered}</td>
+                        <td class="py-2.5 px-3 text-right font-medium">${formatQty(ordered)}</td>
                         <td class="py-2.5 px-3 text-right">${receivedCell}</td>
-                        <td class="py-2.5 px-3 text-right">${new Intl.NumberFormat('vi-VN').format(item.unit_price || 0)} đ</td>
+                        <td class="py-2.5 px-3 text-right">${lossCell}</td>
+                        <td class="py-2.5 px-3 text-right">${netCell}</td>
+                        <td class="py-2.5 px-3 text-right">${priceHtml}</td>
                         <td class="py-2.5 px-3 text-right font-semibold text-slate-900">${new Intl.NumberFormat('vi-VN').format(item.subtotal || 0)} đ</td>
                         <td class="py-2.5 px-3">${batchInfo}</td>
                     </tr>
                 `;
             }).join('');
 
+            const lossSummaryRow = document.getElementById('detail-po-loss-summary-row');
+            if (isReceived && hasAnyLoss) {
+                document.getElementById('detail-po-total-loss').textContent = formatQty(totalLossQty);
+                document.getElementById('detail-po-total-net').textContent = formatQty(totalNetQty);
+                document.getElementById('detail-po-total-loss-value').textContent = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(Math.round(totalLossValue));
+                lossSummaryRow.classList.remove('hidden');
+            } else {
+                lossSummaryRow.classList.add('hidden');
+            }
+
             const totalFormatted = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(po.total_amount || 0);
             document.getElementById('detail-po-total').textContent = totalFormatted;
+        }
+
+        function formatQty(val) {
+            const num = parseFloat(val);
+            if (Number.isNaN(num)) return '0';
+            return Number(num.toFixed(3)).toString();
         }
 
         function renderDetailBatches(batches) {
@@ -1385,22 +1446,32 @@
                 const defaultExpStr = defaultExp.toISOString().split('T')[0];
 
                 tbody.innerHTML = (po.items || []).map(item => `
-                    <tr data-ingredient-id="${item.ingredient_id}">
-                        <td class="py-2.5 px-3">
+                    <tr data-ingredient-id="${item.ingredient_id}" data-uom="${escapeHtml(item.base_uom || '')}">
+                        <td class="py-2.5 px-3 align-top">
                             <span class="font-bold text-slate-800">${escapeHtml(item.ingredient_sku || '')}</span> - ${escapeHtml(item.ingredient_name || '')}
                             <div class="text-[10px] text-slate-400">ĐVT: ${escapeHtml(item.base_uom || '')}</div>
+                            <input type="text" placeholder="Ghi chú hao hụt (tùy chọn)..." class="recv-item-loss-note hidden mt-1.5 w-full px-2 py-1 text-[11px] rounded border border-amber-300 bg-amber-50/40 focus:outline-none focus:ring-1 focus:ring-amber-500">
                         </td>
-                        <td class="py-2.5 px-3 text-right font-medium text-slate-700">${item.quantity}</td>
-                        <td class="py-2.5 px-3">
-                            <input type="number" step="0.01" min="0" value="${item.quantity}" required class="recv-item-qty w-full px-2 py-1.5 text-xs text-right rounded border border-emerald-300 focus:outline-none focus:ring-1 focus:ring-emerald-500 font-mono">
+                        <td class="py-2.5 px-3 text-right font-medium text-slate-700 align-top pt-4">${formatQty(item.quantity)}</td>
+                        <td class="py-2.5 px-3 align-top">
+                            <input type="number" step="0.001" min="0" value="${item.quantity}" required oninput="recalculateReceiveRow(this)" class="recv-item-qty w-full px-2 py-1.5 text-xs text-right rounded border border-emerald-300 focus:outline-none focus:ring-1 focus:ring-emerald-500 font-mono">
                         </td>
-                        <td class="py-2.5 px-3">
-                            <input type="number" step="1000" min="0" value="${item.unit_price}" required class="recv-item-price w-full px-2 py-1.5 text-xs text-right rounded border border-slate-300 focus:outline-none focus:ring-1 focus:ring-emerald-500 font-mono">
+                        <td class="py-2.5 px-3 align-top">
+                            <input type="number" step="0.001" min="0" value="0" oninput="recalculateReceiveRow(this)" class="recv-item-loss w-full px-2 py-1.5 text-xs text-right rounded border border-amber-300 focus:outline-none focus:ring-1 focus:ring-amber-500 font-mono" title="Ví dụ: nhập 5kg, hao hụt 0.5kg">
+                            <div class="recv-loss-rate text-[10px] text-right text-slate-400 mt-1">0%</div>
                         </td>
-                        <td class="py-2.5 px-3">
+                        <td class="py-2.5 px-3 text-right align-top pt-3.5">
+                            <div class="recv-net-qty font-bold text-emerald-700 font-mono">${formatQty(item.quantity)}</div>
+                            <div class="text-[10px] text-slate-400">${escapeHtml(item.base_uom || '')}</div>
+                        </td>
+                        <td class="py-2.5 px-3 align-top">
+                            <input type="number" step="100" min="0" value="${item.unit_price}" required oninput="recalculateReceiveRow(this)" class="recv-item-price w-full px-2 py-1.5 text-xs text-right rounded border border-slate-300 focus:outline-none focus:ring-1 focus:ring-emerald-500 font-mono">
+                            <div class="recv-effective-cost text-[10px] text-right text-amber-700 mt-1 hidden"></div>
+                        </td>
+                        <td class="py-2.5 px-3 align-top">
                             <input type="text" placeholder="Tự sinh nếu trống" value="${escapeHtml(item.batch_no || '')}" class="recv-item-batch w-full px-2 py-1.5 text-xs rounded border border-slate-300 focus:outline-none focus:ring-1 focus:ring-emerald-500 font-mono">
                         </td>
-                        <td class="py-2.5 px-3">
+                        <td class="py-2.5 px-3 align-top">
                             <input type="date" value="${item.expiry_date || defaultExpStr}" required class="recv-item-expiry w-full px-2 py-1.5 text-xs rounded border border-emerald-300 focus:outline-none focus:ring-1 focus:ring-emerald-500 font-mono">
                         </td>
                     </tr>
@@ -1412,6 +1483,59 @@
             }
         }
 
+        function recalculateReceiveRow(input) {
+            const tr = input.closest('tr');
+            const receivedQty = parseFloat(tr.querySelector('.recv-item-qty').value) || 0;
+            const lossInput = tr.querySelector('.recv-item-loss');
+            const lossQty = parseFloat(lossInput.value) || 0;
+            const unitPrice = parseFloat(tr.querySelector('.recv-item-price').value) || 0;
+            const netEl = tr.querySelector('.recv-net-qty');
+            const rateEl = tr.querySelector('.recv-loss-rate');
+            const effectiveEl = tr.querySelector('.recv-effective-cost');
+            const noteInput = tr.querySelector('.recv-item-loss-note');
+
+            if (lossQty > receivedQty + 0.0001) {
+                lossInput.classList.add('border-rose-500', 'bg-rose-50');
+                lossInput.classList.remove('border-amber-300');
+                netEl.textContent = 'Lỗi!';
+                netEl.classList.remove('text-emerald-700');
+                netEl.classList.add('text-rose-600');
+                rateEl.textContent = 'Vượt SL nhận';
+                rateEl.classList.add('text-rose-600');
+                effectiveEl.classList.add('hidden');
+                noteInput.classList.remove('hidden');
+                return;
+            }
+
+            lossInput.classList.remove('border-rose-500', 'bg-rose-50');
+            lossInput.classList.add('border-amber-300');
+            netEl.classList.remove('text-rose-600');
+            netEl.classList.add('text-emerald-700');
+            rateEl.classList.remove('text-rose-600');
+
+            const netQty = Math.max(0, receivedQty - lossQty);
+            const lossRate = receivedQty > 0 ? (lossQty / receivedQty) * 100 : 0;
+
+            netEl.textContent = formatQty(netQty);
+            rateEl.textContent = lossQty > 0 ? `-${lossRate.toFixed(1)}%` : '0%';
+            rateEl.classList.toggle('text-amber-700', lossQty > 0);
+            rateEl.classList.toggle('text-slate-400', lossQty <= 0);
+
+            if (lossQty > 0) {
+                noteInput.classList.remove('hidden');
+                if (netQty > 0 && unitPrice > 0) {
+                    const effectiveCost = Math.round((receivedQty * unitPrice) / netQty);
+                    effectiveEl.textContent = `Thực: ${new Intl.NumberFormat('vi-VN').format(effectiveCost)} đ`;
+                    effectiveEl.classList.remove('hidden');
+                } else {
+                    effectiveEl.classList.add('hidden');
+                }
+            } else {
+                noteInput.classList.add('hidden');
+                effectiveEl.classList.add('hidden');
+            }
+        }
+
         function closeReceivePoModal() {
             document.getElementById('modal-receive-po').classList.add('hidden');
         }
@@ -1419,27 +1543,47 @@
         async function submitReceivePo(event) {
             event.preventDefault();
             const btn = document.getElementById('btn-submit-receive-po');
-            btn.disabled = true;
-            btn.textContent = 'Đang ghi sổ kho...';
 
             const poId = document.getElementById('receive-po-id').value;
             const items = [];
+            let validationError = null;
 
             document.querySelectorAll('#receive-po-items-body tr').forEach(tr => {
                 const ingId = tr.dataset.ingredientId;
-                const qty = tr.querySelector('.recv-item-qty').value;
-                const price = tr.querySelector('.recv-item-price').value;
+                const qty = parseFloat(tr.querySelector('.recv-item-qty').value) || 0;
+                const lossQty = parseFloat(tr.querySelector('.recv-item-loss')?.value) || 0;
+                const lossNote = tr.querySelector('.recv-item-loss-note')?.value?.trim() || null;
+                const price = parseFloat(tr.querySelector('.recv-item-price').value) || 0;
                 const batch = tr.querySelector('.recv-item-batch')?.value;
                 const expiry = tr.querySelector('.recv-item-expiry')?.value;
 
+                if (lossQty < 0) {
+                    validationError = 'Số lượng hao hụt không được âm.';
+                    return;
+                }
+                if (lossQty > qty + 0.0001) {
+                    validationError = 'Số lượng hao hụt không được lớn hơn số lượng nhận từ NCC.';
+                    return;
+                }
+
                 items.push({
                     ingredient_id: parseInt(ingId),
-                    received_qty: parseFloat(qty),
-                    unit_price: parseFloat(price),
+                    received_qty: qty,
+                    loss_qty: lossQty,
+                    loss_note: lossQty > 0 ? lossNote : null,
+                    unit_price: price,
                     batch_no: batch ? batch.trim() : null,
                     expiry_date: expiry || null
                 });
             });
+
+            if (validationError) {
+                notifyToast(validationError, 'error');
+                return;
+            }
+
+            btn.disabled = true;
+            btn.textContent = 'Đang ghi sổ kho...';
 
             try {
                 const res = await fetch(`/api/v1/inventory/purchase-orders/${poId}/receive`, {
