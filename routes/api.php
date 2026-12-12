@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\Inventory\PurchaseOrderController;
 use App\Http\Controllers\Api\Inventory\RecipeController;
 use App\Http\Controllers\Api\Inventory\StockAdjustmentController;
 use App\Http\Controllers\Api\Inventory\StockLedgerController;
+use App\Http\Controllers\Api\Inventory\SupplierContractController;
 use App\Http\Controllers\Api\Inventory\SupplierController;
 use App\Http\Controllers\Api\Inventory\SupplierDocumentController;
 use App\Http\Controllers\Api\Inventory\WarehouseController;
@@ -147,6 +148,47 @@ Route::prefix('v1/inventory')->middleware(['web', 'auth'])->group(function () {
     Route::delete('/suppliers/{supplier}/documents/{document}', [SupplierDocumentController::class, 'destroy'])
         ->middleware('permission:supplier.manage')
         ->name('api.inventory.suppliers.documents.destroy');
+
+    // Hợp đồng nhà cung cấp (bình ổn giá, chất lượng, số lượng)
+    Route::get('/supplier-contracts/meta', [SupplierContractController::class, 'meta'])
+        ->middleware('permission:inventory.view')
+        ->name('api.inventory.supplier-contracts.meta');
+    Route::get('/supplier-contracts/expiring', [SupplierContractController::class, 'expiring'])
+        ->middleware('permission:inventory.view')
+        ->name('api.inventory.supplier-contracts.expiring');
+    Route::get('/suppliers/{supplier}/active-contracts', [SupplierContractController::class, 'activeBySupplier'])
+        ->middleware('permission:inventory.view')
+        ->name('api.inventory.suppliers.active-contracts');
+    Route::get('/supplier-contracts', [SupplierContractController::class, 'index'])
+        ->middleware('permission:inventory.view')
+        ->name('api.inventory.supplier-contracts.index');
+    Route::post('/supplier-contracts', [SupplierContractController::class, 'store'])
+        ->middleware('permission:supplier.manage')
+        ->name('api.inventory.supplier-contracts.store');
+    Route::get('/supplier-contracts/{contract}', [SupplierContractController::class, 'show'])
+        ->middleware('permission:inventory.view')
+        ->name('api.inventory.supplier-contracts.show');
+    Route::post('/supplier-contracts/{contract}', [SupplierContractController::class, 'update'])
+        ->middleware('permission:supplier.manage')
+        ->name('api.inventory.supplier-contracts.update');
+    Route::put('/supplier-contracts/{contract}', [SupplierContractController::class, 'update'])
+        ->middleware('permission:supplier.manage')
+        ->name('api.inventory.supplier-contracts.put-update');
+    Route::delete('/supplier-contracts/{contract}', [SupplierContractController::class, 'destroy'])
+        ->middleware('permission:supplier.manage')
+        ->name('api.inventory.supplier-contracts.destroy');
+    Route::post('/supplier-contracts/{contract}/activate', [SupplierContractController::class, 'activate'])
+        ->middleware('permission:supplier.manage')
+        ->name('api.inventory.supplier-contracts.activate');
+    Route::post('/supplier-contracts/{contract}/suspend', [SupplierContractController::class, 'suspend'])
+        ->middleware('permission:supplier.manage')
+        ->name('api.inventory.supplier-contracts.suspend');
+    Route::post('/supplier-contracts/{contract}/terminate', [SupplierContractController::class, 'terminate'])
+        ->middleware('permission:supplier.manage')
+        ->name('api.inventory.supplier-contracts.terminate');
+    Route::post('/supplier-contracts/{contract}/check-compliance', [SupplierContractController::class, 'checkCompliance'])
+        ->middleware('permission:inventory.view')
+        ->name('api.inventory.supplier-contracts.check-compliance');
 
     Route::get('/recipes', [RecipeController::class, 'index'])
         ->middleware('permission:inventory.view')

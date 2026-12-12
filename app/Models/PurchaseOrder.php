@@ -20,6 +20,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
  * @property int $branch_id
  * @property int $warehouse_id
  * @property int|null $supplier_id
+ * @property int|null $supplier_contract_id
  * @property string $po_no
  * @property PurchaseOrderStatus $status
  * @property PurchaseOrderSource $source
@@ -34,6 +35,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
  * @property-read Branch $branch
  * @property-read Warehouse $warehouse
  * @property-read Supplier|null $supplier
+ * @property-read SupplierContract|null $supplierContract
  * @property-read User $creator
  * @property-read User|null $approver
  * @property-read User|null $receiver
@@ -76,6 +78,11 @@ class PurchaseOrder extends Model
     public function supplier(): BelongsTo
     {
         return $this->belongsTo(Supplier::class, 'supplier_id');
+    }
+
+    public function supplierContract(): BelongsTo
+    {
+        return $this->belongsTo(SupplierContract::class, 'supplier_contract_id');
     }
 
     public function creator(): BelongsTo

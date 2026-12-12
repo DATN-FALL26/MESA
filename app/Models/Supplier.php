@@ -22,6 +22,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property CarbonInterface|null $updated_at
  * @property-read Collection<int, PurchaseOrder> $purchaseOrders
  * @property-read Collection<int, SupplierDocument> $documents
+ * @property-read Collection<int, SupplierContract> $contracts
  */
 class Supplier extends Model
 {
@@ -47,6 +48,31 @@ class Supplier extends Model
     public function documents(): HasMany
     {
         return $this->hasMany(SupplierDocument::class, 'supplier_id');
+    }
+
+    public function contracts(): HasMany
+    {
+        return $this->hasMany(SupplierContract::class, 'supplier_id');
+    }
+
+    /**
+     * Lấy hợp đồng đang còn hiệu lực của nhà cung cấp (ưu tiên chi nhánh cụ thể nếu có).
+     */
+    public function activeContract(?int $branchId = null): ?SupplierContract
+    {
+        $today = now()->toDateString();
+
+        return $this->contracts()
+            ->where('status', \App\Enums\SupplierContractStatus::ACTIVE)
+            ->where('start_date', '<=', $today)
+            ->where('end_date', '>=', $today)
+            ->when($branchId !== null, function ($query) use ($branchId) {
+                $query->where(function ($sub) use ($branchId) {
+                    $sub->where('branch_id', $branchId)->orWhereNull('branch_id');
+                })->orderByRaw('CASE WHEN branch_id IS NULL THEN 1 ELSE 0 END');
+            })
+            ->latest('start_date')
+            ->first();
     }
 
     /**

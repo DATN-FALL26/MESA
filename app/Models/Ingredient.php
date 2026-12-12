@@ -103,4 +103,9 @@ class Ingredient extends Model
     {
         return $this->hasMany(StockBatch::class, 'ingredient_id');
     }
+
+    public function contractItems(): HasMany
+    {
+        return $this->hasMany(SupplierContractItem::class, 'ingredient_id');
+    }
 }
