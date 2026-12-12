@@ -284,13 +284,16 @@
         </div>
     </div>
 
-    <!-- MODAL 2: XEM CHI TIẾT ĐƠN HÀNG (DETAIL MODAL) -->
+    <!-- MODAL 2: XEM CHI TIẾT ĐƠN HÀNG & QUÁ TRÌNH DUYỆT NHẬP HÀNG (DETAIL MODAL) -->
     <div id="modal-detail-po" class="fixed inset-0 z-50 hidden overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-        <div class="bg-white w-full max-w-3xl rounded-2xl shadow-xl border border-slate-200 overflow-hidden my-8">
-            <div class="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/50">
-                <div class="flex items-center gap-3">
-                    <span id="detail-po-no" class="font-bold text-sm text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-md">PO</span>
+        <div class="bg-white w-full max-w-4xl rounded-2xl shadow-xl border border-slate-200 overflow-hidden my-6 flex flex-col max-h-[90vh]">
+            <div class="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/70 shrink-0">
+                <div class="flex flex-wrap items-center gap-2.5">
+                    <span id="detail-po-no" class="font-bold text-sm text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-md">PO</span>
                     <span id="detail-po-status-badge"></span>
+                    <span id="detail-po-source-badge"></span>
+                    <span id="detail-po-rejected-badge" class="hidden"></span>
+                    <span id="detail-po-created-at" class="text-[11px] text-slate-500"></span>
                 </div>
                 <button type="button" onclick="closeDetailPoModal()" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
                     <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
@@ -299,8 +302,20 @@
                 </button>
             </div>
 
-            <div class="p-6 space-y-4">
-                <div class="grid grid-cols-2 sm:grid-cols-5 gap-4 p-4 bg-slate-50 rounded-xl text-xs">
+            <div class="p-6 space-y-5 overflow-y-auto flex-1">
+                <!-- TIẾN TRÌNH DUYỆT NHẬP HÀNG (4 BƯỚC) -->
+                <div class="bg-slate-50/80 border border-slate-200 rounded-xl p-4">
+                    <div class="flex items-center justify-between mb-3">
+                        <h4 class="text-xs font-bold text-slate-800 uppercase tracking-wider">Tiến trình duyệt nhập hàng</h4>
+                        <span id="detail-po-process-summary" class="text-[11px] font-medium text-slate-500"></span>
+                    </div>
+                    <div id="detail-po-process-steps" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <!-- Render 4 bước tiến trình -->
+                    </div>
+                </div>
+
+                <!-- THÔNG TIN CHUNG -->
+                <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 p-4 bg-slate-50 rounded-xl text-xs border border-slate-100">
                     <div>
                         <span class="text-slate-400 block">Nhà cung cấp:</span>
                         <strong id="detail-po-supplier" class="text-slate-800 font-semibold block mt-0.5">-</strong>
@@ -316,40 +331,87 @@
                     <div>
                         <span class="text-slate-400 block">Người lập:</span>
                         <strong id="detail-po-creator" class="text-slate-800 font-semibold block mt-0.5">-</strong>
+                        <span id="detail-po-creator-time" class="text-[10px] text-slate-400 block"></span>
                     </div>
                     <div>
                         <span class="text-slate-400 block">Người duyệt:</span>
                         <strong id="detail-po-approver" class="text-slate-800 font-semibold block mt-0.5">-</strong>
+                        <span id="detail-po-approver-time" class="text-[10px] text-slate-400 block"></span>
+                    </div>
+                    <div>
+                        <span class="text-slate-400 block">Thủ kho nhận:</span>
+                        <strong id="detail-po-receiver" class="text-slate-800 font-semibold block mt-0.5">-</strong>
+                        <span id="detail-po-receiver-time" class="text-[10px] text-slate-400 block"></span>
                     </div>
                 </div>
 
-                <div class="border border-slate-200 rounded-xl overflow-hidden">
-                    <table class="w-full text-xs">
-                        <thead class="bg-slate-50 text-slate-500 border-b border-slate-200">
-                            <tr>
-                                <th class="py-2.5 px-3 text-left font-semibold">Nguyên vật liệu</th>
-                                <th class="py-2.5 px-3 text-right font-semibold">Đơn vị</th>
-                                <th class="py-2.5 px-3 text-right font-semibold">Số lượng đặt</th>
-                                <th class="py-2.5 px-3 text-right font-semibold">Thực nhận</th>
-                                <th class="py-2.5 px-3 text-right font-semibold">Đơn giá</th>
-                                <th class="py-2.5 px-3 text-right font-semibold">Thành tiền</th>
-                            </tr>
-                        </thead>
-                        <tbody id="detail-po-items-body" class="divide-y divide-slate-100">
-                        </tbody>
-                        <tfoot class="bg-slate-50/70 border-t border-slate-200">
-                            <tr>
-                                <td colspan="5" class="py-2.5 px-3 font-bold text-right text-slate-700">Tổng cộng:</td>
-                                <td class="py-2.5 px-3 font-bold text-right text-indigo-700" id="detail-po-total">0 đ</td>
-                            </tr>
-                        </tfoot>
-                    </table>
+                <!-- GHI CHÚ & PHẢN HỒI DUYỆT -->
+                <div id="detail-po-notes-box" class="hidden space-y-2"></div>
+
+                <!-- NHẬT KÝ CHI TIẾT QUÁ TRÌNH XỬ LÝ -->
+                <div class="border border-slate-200 rounded-xl p-4 bg-white">
+                    <div class="flex items-center justify-between mb-3">
+                        <h4 class="text-xs font-bold text-slate-800 uppercase tracking-wider">Nhật ký chi tiết quá trình xử lý</h4>
+                        <span id="detail-po-timeline-count" class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">0 mốc</span>
+                    </div>
+                    <div id="detail-po-timeline" class="space-y-3">
+                        <!-- Render timeline chi tiết -->
+                    </div>
                 </div>
 
-                <div class="flex items-center justify-between pt-2">
-                    <span id="detail-po-note" class="text-xs text-slate-500 italic"></span>
-                    <button type="button" onclick="closeDetailPoModal()" class="px-4 py-2 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50">Đóng</button>
+                <!-- DANH SÁCH NGUYÊN VẬT LIỆU -->
+                <div>
+                    <h4 class="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2">Chi tiết nguyên vật liệu đặt &amp; thực nhận</h4>
+                    <div class="border border-slate-200 rounded-xl overflow-hidden">
+                        <table class="w-full text-xs">
+                            <thead class="bg-slate-50 text-slate-500 border-b border-slate-200">
+                                <tr>
+                                    <th class="py-2.5 px-3 text-left font-semibold">Nguyên vật liệu</th>
+                                    <th class="py-2.5 px-3 text-right font-semibold">Đơn vị</th>
+                                    <th class="py-2.5 px-3 text-right font-semibold">SL đặt</th>
+                                    <th class="py-2.5 px-3 text-right font-semibold">Thực nhận</th>
+                                    <th class="py-2.5 px-3 text-right font-semibold">Đơn giá</th>
+                                    <th class="py-2.5 px-3 text-right font-semibold">Thành tiền</th>
+                                    <th class="py-2.5 px-3 text-left font-semibold">Số lô / HSD</th>
+                                </tr>
+                            </thead>
+                            <tbody id="detail-po-items-body" class="divide-y divide-slate-100">
+                            </tbody>
+                            <tfoot class="bg-slate-50/70 border-t border-slate-200">
+                                <tr>
+                                    <td colspan="5" class="py-2.5 px-3 font-bold text-right text-slate-700">Tổng giá trị đặt hàng:</td>
+                                    <td class="py-2.5 px-3 font-bold text-right text-indigo-700" id="detail-po-total">0 đ</td>
+                                    <td></td>
+                                </tr>
+                            </tfoot>
+                        </table>
+                    </div>
                 </div>
+
+                <!-- LÔ HÀNG ĐÃ TẠO KHI NHẬP KHO -->
+                <div id="detail-po-batches-section" class="hidden">
+                    <h4 class="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2">Lô hàng đã ghi nhận vào kho</h4>
+                    <div class="border border-emerald-200 rounded-xl overflow-hidden">
+                        <table class="w-full text-xs">
+                            <thead class="bg-emerald-50/70 text-emerald-800 border-b border-emerald-200">
+                                <tr>
+                                    <th class="py-2 px-3 text-left font-semibold">Mã lô</th>
+                                    <th class="py-2 px-3 text-left font-semibold">Nguyên vật liệu</th>
+                                    <th class="py-2 px-3 text-right font-semibold">SL nhập</th>
+                                    <th class="py-2 px-3 text-right font-semibold">Tồn hiện tại</th>
+                                    <th class="py-2 px-3 text-left font-semibold">Hạn sử dụng</th>
+                                    <th class="py-2 px-3 text-center font-semibold">Chất lượng</th>
+                                </tr>
+                            </thead>
+                            <tbody id="detail-po-batches-body" class="divide-y divide-emerald-100 bg-white"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <div class="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <div id="detail-po-actions" class="flex flex-wrap items-center gap-2"></div>
+                <button type="button" onclick="closeDetailPoModal()" class="px-4 py-2 border border-slate-300 bg-white rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-100">Đóng</button>
             </div>
         </div>
     </div>
@@ -548,6 +610,9 @@
 
             tbody.innerHTML = orders.map(po => {
                 const statusBadge = getStatusBadge(po.status, po.status_label);
+                const returnedBadge = (po.status === 'draft' && po.approval_status === 'rejected')
+                    ? `<div class="mt-1"><span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">Bị trả lại</span></div>`
+                    : '';
                 const sourceBadge = po.source === 'ai_suggestion'
                     ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-50 text-purple-700 border border-purple-200">🤖 AI Suggestion</span>`
                     : `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-600">Thủ công</span>`;
@@ -555,7 +620,7 @@
                 const totalFormatted = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(po.total_amount || 0);
 
                 let actionButtons = `
-                    <button onclick="viewPoDetail(${po.id})" class="px-2.5 py-1 text-slate-600 hover:text-indigo-600 font-medium hover:bg-slate-100 rounded-md transition-colors" title="Xem chi tiết">
+                    <button onclick="viewPoDetail(${po.id})" class="px-2.5 py-1 text-slate-600 hover:text-indigo-600 font-medium hover:bg-slate-100 rounded-md transition-colors" title="Xem chi tiết & quá trình duyệt nhập hàng">
                         Chi tiết
                     </button>
                 `;
@@ -588,20 +653,24 @@
 
                 return `
                     <tr class="hover:bg-slate-50/80 transition-colors">
-                        <td class="py-3 px-4 font-bold text-indigo-600">${po.po_no}</td>
                         <td class="py-3 px-4">
-                            <div class="font-medium text-slate-800">${po.supplier_name || 'Chưa chỉ định'}</div>
+                            <button type="button" onclick="viewPoDetail(${po.id})" class="font-bold text-indigo-600 hover:text-indigo-800 hover:underline text-left" title="Xem chi tiết quá trình duyệt nhập hàng">
+                                ${escapeHtml(po.po_no)}
+                            </button>
+                        </td>
+                        <td class="py-3 px-4">
+                            <div class="font-medium text-slate-800">${escapeHtml(po.supplier_name || 'Chưa chỉ định')}</div>
                             <div class="text-[10px] text-slate-400">NCC #${po.supplier_id || ''}</div>
                         </td>
                         <td class="py-3 px-4">
-                            <div class="font-semibold text-slate-800">${po.branch_name || 'Chi nhánh'}</div>
-                            <div class="text-[11px] text-slate-500">${po.warehouse_name || 'Kho chính'}</div>
+                            <div class="font-semibold text-slate-800">${escapeHtml(po.branch_name || 'Chi nhánh')}</div>
+                            <div class="text-[11px] text-slate-500">${escapeHtml(po.warehouse_name || 'Kho chính')}</div>
                         </td>
-                        <td class="py-3 px-4 text-center">${statusBadge}</td>
+                        <td class="py-3 px-4 text-center">${statusBadge}${returnedBadge}</td>
                         <td class="py-3 px-4 text-center">${sourceBadge}</td>
                         <td class="py-3 px-4 text-right font-semibold text-slate-900">${totalFormatted}</td>
                         <td class="py-3 px-4">
-                            <div class="text-slate-800">${po.creator_name || 'Hệ thống'}</div>
+                            <div class="text-slate-800">${escapeHtml(po.creator_name || 'Hệ thống')}</div>
                             <div class="text-[10px] text-slate-400">${formatDate(po.created_at)}</div>
                         </td>
                         <td class="py-3 px-4 text-right space-x-1">${actionButtons}</td>
@@ -829,7 +898,7 @@
             }
         }
 
-        // 4. XEM CHI TIẾT ĐƠN HÀNG
+        // 4. XEM CHI TIẾT ĐƠN HÀNG & QUÁ TRÌNH DUYỆT NHẬP HÀNG
         async function viewPoDetail(id) {
             try {
                 const res = await fetch(`/api/v1/inventory/purchase-orders/${id}`);
@@ -837,58 +906,363 @@
 
                 const data = await res.json();
                 const po = data.data;
-                currentViewingPo = po;
-
-                document.getElementById('detail-po-no').textContent = po.po_no;
-                document.getElementById('detail-po-status-badge').innerHTML = getStatusBadge(po.status, po.status_label);
-                document.getElementById('detail-po-supplier').textContent = po.supplier_name || 'Không rõ';
-                const branchElem = document.getElementById('detail-po-branch');
-                if (branchElem) branchElem.textContent = po.branch_name || 'Chưa chỉ định';
-                document.getElementById('detail-po-warehouse').textContent = po.warehouse_name || 'Kho chính';
-                document.getElementById('detail-po-creator').textContent = po.creator_name || 'N/A';
-                document.getElementById('detail-po-approver').textContent = po.approver_name || 'Chưa duyệt';
-                document.getElementById('detail-po-note').textContent = po.note ? `Ghi chú: ${po.note}` : '';
-
-                const tbody = document.getElementById('detail-po-items-body');
-                tbody.innerHTML = (po.items || []).map(item => `
-                    <tr>
-                        <td class="py-2.5 px-3">
-                            <span class="font-bold text-slate-800">${item.ingredient_sku}</span> - ${item.ingredient_name}
-                        </td>
-                        <td class="py-2.5 px-3 text-right text-slate-500">${item.base_uom}</td>
-                        <td class="py-2.5 px-3 text-right font-medium">${item.quantity}</td>
-                        <td class="py-2.5 px-3 text-right font-semibold text-emerald-600">${item.received_qty}</td>
-                        <td class="py-2.5 px-3 text-right">${new Intl.NumberFormat('vi-VN').format(item.unit_price)} đ</td>
-                        <td class="py-2.5 px-3 text-right font-semibold text-slate-900">${new Intl.NumberFormat('vi-VN').format(item.subtotal)} đ</td>
-                    </tr>
-                `).join('');
-
-                const totalFormatted = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(po.total_amount || 0);
-                document.getElementById('detail-po-total').textContent = totalFormatted;
-
+                renderPoDetailModal(po);
                 document.getElementById('modal-detail-po').classList.remove('hidden');
             } catch (err) {
+                console.error(err);
                 notifyToast('Lỗi khi tải chi tiết đơn hàng', 'error');
+            }
+        }
+
+        function renderPoDetailModal(po) {
+            currentViewingPo = po;
+
+            document.getElementById('detail-po-no').textContent = po.po_no;
+            document.getElementById('detail-po-status-badge').innerHTML = getStatusBadge(po.status, po.status_label);
+            document.getElementById('detail-po-source-badge').innerHTML = po.source === 'ai_suggestion'
+                ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-700 border border-purple-200">🤖 ${escapeHtml(po.source_label || 'Đề xuất từ AI')}</span>`
+                : `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600">${escapeHtml(po.source_label || 'Thủ công')}</span>`;
+
+            const rejectedBadge = document.getElementById('detail-po-rejected-badge');
+            if (po.status === 'draft' && po.approval_status === 'rejected') {
+                rejectedBadge.innerHTML = `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">Bị trả lại chỉnh sửa</span>`;
+                rejectedBadge.classList.remove('hidden');
+            } else {
+                rejectedBadge.innerHTML = '';
+                rejectedBadge.classList.add('hidden');
+            }
+
+            document.getElementById('detail-po-created-at').textContent = po.created_at ? `Lập lúc ${formatDate(po.created_at)}` : '';
+
+            document.getElementById('detail-po-supplier').textContent = po.supplier_name || 'Chưa chỉ định';
+            const branchElem = document.getElementById('detail-po-branch');
+            if (branchElem) branchElem.textContent = po.branch_name || 'Chưa chỉ định';
+            document.getElementById('detail-po-warehouse').textContent = po.warehouse_name || 'Kho chính';
+
+            document.getElementById('detail-po-creator').textContent = po.creator_name || 'Hệ thống';
+            document.getElementById('detail-po-creator-time').textContent = formatDate(po.created_at);
+
+            const approvalReq = po.approval_request || null;
+            const approverDisplay = po.approver_name || approvalReq?.decided_by_name || (po.status === 'pending_approval' ? 'Đang chờ duyệt' : 'Chưa duyệt');
+            document.getElementById('detail-po-approver').textContent = approverDisplay;
+            document.getElementById('detail-po-approver-time').textContent = formatDate(po.approved_at || approvalReq?.decided_at);
+
+            document.getElementById('detail-po-receiver').textContent = po.receiver_name || (po.status === 'approved' ? 'Chờ thủ kho nhận' : 'Chưa nhập kho');
+            document.getElementById('detail-po-receiver-time').textContent = formatDate(po.received_at);
+
+            renderProcessSteps(po);
+            renderDetailNotes(po);
+            renderProcessTimeline(po);
+            renderDetailItems(po);
+            renderDetailBatches(po.stock_batches || []);
+            renderDetailActions(po);
+        }
+
+        function renderProcessSteps(po) {
+            const steps = po.process_steps || [];
+            const container = document.getElementById('detail-po-process-steps');
+            const summaryEl = document.getElementById('detail-po-process-summary');
+
+            const doneCount = steps.filter(s => s.state === 'done' || s.state === 'skipped').length;
+            summaryEl.textContent = steps.length > 0 ? `Hoàn tất ${doneCount}/${steps.length} giai đoạn` : '';
+
+            if (steps.length === 0) {
+                container.innerHTML = `<div class="col-span-full text-xs text-slate-400 italic">Chưa có dữ liệu tiến trình.</div>`;
+                return;
+            }
+
+            const stateConfig = {
+                done: {
+                    card: 'bg-emerald-50/70 border-emerald-200',
+                    iconWrap: 'bg-emerald-600 text-white',
+                    icon: `<svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>`,
+                    title: 'text-emerald-950',
+                },
+                current: {
+                    card: 'bg-amber-50/80 border-amber-300 ring-1 ring-amber-200',
+                    iconWrap: 'bg-amber-500 text-white animate-pulse',
+                    icon: `<svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2.2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" /></svg>`,
+                    title: 'text-amber-950',
+                },
+                rejected: {
+                    card: 'bg-rose-50/80 border-rose-300',
+                    iconWrap: 'bg-rose-600 text-white',
+                    icon: `<svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2.2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M9 15 3 9m0 0 6-6M3 9h12a6 6 0 0 1 0 12h-3" /></svg>`,
+                    title: 'text-rose-950',
+                },
+                cancelled: {
+                    card: 'bg-rose-50/60 border-rose-200',
+                    iconWrap: 'bg-rose-500 text-white',
+                    icon: `<svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" /></svg>`,
+                    title: 'text-rose-900',
+                },
+                skipped: {
+                    card: 'bg-slate-50 border-slate-200',
+                    iconWrap: 'bg-slate-400 text-white',
+                    icon: `<span class="text-[11px] font-bold">-</span>`,
+                    title: 'text-slate-600',
+                },
+                pending: {
+                    card: 'bg-white border-slate-200 opacity-75',
+                    iconWrap: 'bg-slate-200 text-slate-500',
+                    icon: `<span class="w-2 h-2 rounded-full bg-slate-400"></span>`,
+                    title: 'text-slate-600',
+                },
+            };
+
+            container.innerHTML = steps.map((step, idx) => {
+                const cfg = stateConfig[step.state] || stateConfig.pending;
+                const actorLine = step.actor_name ? `<div class="text-[11px] font-medium text-slate-700 mt-1.5 truncate" title="${escapeHtml(step.actor_name)}">${escapeHtml(step.actor_name)}</div>` : '';
+                const timeLine = step.timestamp ? `<div class="text-[10px] text-slate-400">${formatDate(step.timestamp)}</div>` : '';
+
+                return `
+                    <div class="rounded-xl border p-3 ${cfg.card} flex flex-col justify-between">
+                        <div>
+                            <div class="flex items-center gap-2">
+                                <span class="w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${cfg.iconWrap}">
+                                    ${cfg.icon}
+                                </span>
+                                <div class="min-w-0">
+                                    <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Bước ${idx + 1}</div>
+                                    <div class="text-xs font-bold ${cfg.title} truncate">${escapeHtml(step.label)}</div>
+                                </div>
+                            </div>
+                            <p class="text-[11px] text-slate-600 mt-2 leading-relaxed">${escapeHtml(step.summary || '')}</p>
+                        </div>
+                        <div class="pt-1">
+                            ${actorLine}
+                            ${timeLine}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function renderDetailNotes(po) {
+            const box = document.getElementById('detail-po-notes-box');
+            const approvalReq = po.approval_request || null;
+            const blocks = [];
+
+            if (po.note) {
+                blocks.push(`
+                    <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
+                        <span class="font-semibold text-slate-800">Ghi chú lệnh nhập:</span> ${escapeHtml(po.note)}
+                    </div>
+                `);
+            }
+
+            if (approvalReq && approvalReq.note && approvalReq.note !== po.note) {
+                const isRejected = approvalReq.status === 'rejected';
+                const boxClass = isRejected
+                    ? 'bg-rose-50 border-rose-200 text-rose-900'
+                    : 'bg-blue-50 border-blue-200 text-blue-900';
+                const label = isRejected ? 'Lý do từ chối / hủy:' : 'Ghi chú phê duyệt:';
+
+                blocks.push(`
+                    <div class="p-3 rounded-xl border text-xs ${boxClass}">
+                        <span class="font-semibold">${label}</span> ${escapeHtml(approvalReq.note)}
+                    </div>
+                `);
+            }
+
+            if (blocks.length > 0) {
+                box.innerHTML = blocks.join('');
+                box.classList.remove('hidden');
+            } else {
+                box.innerHTML = '';
+                box.classList.add('hidden');
+            }
+        }
+
+        function renderProcessTimeline(po) {
+            const timeline = po.process_timeline || [];
+            const container = document.getElementById('detail-po-timeline');
+            const countEl = document.getElementById('detail-po-timeline-count');
+
+            countEl.textContent = `${timeline.length} mốc`;
+
+            if (timeline.length === 0) {
+                container.innerHTML = `<div class="text-xs text-slate-400 italic py-2">Chưa có nhật ký xử lý cho lệnh nhập này.</div>`;
+                return;
+            }
+
+            const toneDot = {
+                indigo: 'bg-indigo-600 ring-indigo-100',
+                amber: 'bg-amber-500 ring-amber-100',
+                blue: 'bg-blue-600 ring-blue-100',
+                emerald: 'bg-emerald-600 ring-emerald-100',
+                rose: 'bg-rose-600 ring-rose-100',
+                slate: 'bg-slate-500 ring-slate-100',
+            };
+
+            const tonePill = {
+                indigo: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+                amber: 'bg-amber-50 text-amber-700 border-amber-200',
+                blue: 'bg-blue-50 text-blue-700 border-blue-200',
+                emerald: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                rose: 'bg-rose-50 text-rose-700 border-rose-200',
+                slate: 'bg-slate-100 text-slate-700 border-slate-200',
+            };
+
+            container.innerHTML = timeline.map((ev, index) => {
+                const isLast = index === timeline.length - 1;
+                const dotClass = toneDot[ev.tone] || toneDot.slate;
+                const pillClass = tonePill[ev.tone] || tonePill.slate;
+                const detailsHtml = (ev.details || []).length > 0
+                    ? `<div class="flex flex-wrap gap-1.5 mt-2">${ev.details.map(d => `<span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px]">${escapeHtml(d)}</span>`).join('')}</div>`
+                    : '';
+                const noteHtml = ev.note
+                    ? `<div class="mt-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-700"><span class="font-semibold text-slate-800">Ghi chú:</span> ${escapeHtml(ev.note)}</div>`
+                    : '';
+
+                return `
+                    <div class="relative flex gap-3.5">
+                        ${!isLast ? '<div class="absolute left-[9px] top-5 bottom-[-14px] w-0.5 bg-slate-200"></div>' : ''}
+                        <div class="relative z-10 mt-1 w-5 h-5 rounded-full ring-4 flex items-center justify-center shrink-0 ${dotClass}">
+                            <span class="w-1.5 h-1.5 rounded-full bg-white"></span>
+                        </div>
+                        <div class="flex-1 pb-1 min-w-0">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="text-xs font-bold text-slate-900">${escapeHtml(ev.title)}</span>
+                                    ${ev.status_transition ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold border ${pillClass}">${escapeHtml(ev.status_transition)}</span>` : ''}
+                                </div>
+                                <span class="text-[11px] text-slate-400 font-mono">${formatDate(ev.timestamp) || '-'}</span>
+                            </div>
+                            <div class="text-[11px] text-slate-500 mt-0.5">
+                                Người thực hiện: <strong class="text-slate-700 font-semibold">${escapeHtml(ev.actor_name || 'Hệ thống')}</strong>
+                            </div>
+                            ${noteHtml}
+                            ${detailsHtml}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function renderDetailItems(po) {
+            const tbody = document.getElementById('detail-po-items-body');
+            const isReceived = po.status === 'received';
+
+            tbody.innerHTML = (po.items || []).map(item => {
+                const ordered = parseFloat(item.quantity) || 0;
+                const received = parseFloat(item.received_qty) || 0;
+                let receivedCell = `<span class="font-semibold text-slate-400">-</span>`;
+
+                if (isReceived) {
+                    const diff = received - ordered;
+                    if (Math.abs(diff) < 0.0001) {
+                        receivedCell = `<span class="font-semibold text-emerald-600">${received}</span> <span class="text-[10px] text-emerald-600">(Đủ)</span>`;
+                    } else if (diff < 0) {
+                        receivedCell = `<span class="font-semibold text-amber-600">${received}</span> <span class="text-[10px] text-amber-600">(Thiếu ${Math.abs(diff).toFixed(2)})</span>`;
+                    } else {
+                        receivedCell = `<span class="font-semibold text-blue-600">${received}</span> <span class="text-[10px] text-blue-600">(Dư +${diff.toFixed(2)})</span>`;
+                    }
+                } else if (received > 0) {
+                    receivedCell = `<span class="font-semibold text-emerald-600">${received}</span>`;
+                }
+
+                const batchInfo = (item.batch_no || item.expiry_date)
+                    ? `<div class="text-[11px] text-slate-700 font-mono">${escapeHtml(item.batch_no || 'Tự sinh')}</div><div class="text-[10px] text-slate-400">HSD: ${escapeHtml(item.expiry_date || '-')}</div>`
+                    : `<span class="text-slate-400 text-[11px]">-</span>`;
+
+                return `
+                    <tr>
+                        <td class="py-2.5 px-3">
+                            <span class="font-bold text-slate-800">${escapeHtml(item.ingredient_sku || '')}</span> - ${escapeHtml(item.ingredient_name || '')}
+                        </td>
+                        <td class="py-2.5 px-3 text-right text-slate-500">${escapeHtml(item.base_uom || '')}</td>
+                        <td class="py-2.5 px-3 text-right font-medium">${ordered}</td>
+                        <td class="py-2.5 px-3 text-right">${receivedCell}</td>
+                        <td class="py-2.5 px-3 text-right">${new Intl.NumberFormat('vi-VN').format(item.unit_price || 0)} đ</td>
+                        <td class="py-2.5 px-3 text-right font-semibold text-slate-900">${new Intl.NumberFormat('vi-VN').format(item.subtotal || 0)} đ</td>
+                        <td class="py-2.5 px-3">${batchInfo}</td>
+                    </tr>
+                `;
+            }).join('');
+
+            const totalFormatted = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(po.total_amount || 0);
+            document.getElementById('detail-po-total').textContent = totalFormatted;
+        }
+
+        function renderDetailBatches(batches) {
+            const section = document.getElementById('detail-po-batches-section');
+            const tbody = document.getElementById('detail-po-batches-body');
+
+            if (!batches || batches.length === 0) {
+                section.classList.add('hidden');
+                tbody.innerHTML = '';
+                return;
+            }
+
+            tbody.innerHTML = batches.map(b => `
+                <tr>
+                    <td class="py-2 px-3 font-mono font-semibold text-emerald-800">${escapeHtml(b.batch_code)}</td>
+                    <td class="py-2 px-3">
+                        <span class="font-semibold text-slate-800">${escapeHtml(b.ingredient_sku || '')}</span> - ${escapeHtml(b.ingredient_name || '')}
+                    </td>
+                    <td class="py-2 px-3 text-right font-medium">${b.initial_quantity} ${escapeHtml(b.base_uom || '')}</td>
+                    <td class="py-2 px-3 text-right font-semibold text-slate-900">${b.current_quantity} ${escapeHtml(b.base_uom || '')}</td>
+                    <td class="py-2 px-3 font-mono text-slate-700">${escapeHtml(b.expiry_date || '-')}</td>
+                    <td class="py-2 px-3 text-center">
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">${escapeHtml(b.quality_status || 'Tốt')}</span>
+                    </td>
+                </tr>
+            `).join('');
+
+            section.classList.remove('hidden');
+        }
+
+        function renderDetailActions(po) {
+            const container = document.getElementById('detail-po-actions');
+            if (po.status === 'draft') {
+                container.innerHTML = `
+                    <button type="button" onclick="submitPo(${po.id}, true)" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold shadow-2xs">Gửi phê duyệt</button>
+                    <button type="button" onclick="cancelPo(${po.id}, true)" class="px-3.5 py-2 border border-rose-300 text-rose-700 hover:bg-rose-50 rounded-lg text-xs font-semibold">Hủy đơn</button>
+                `;
+            } else if (po.status === 'pending_approval') {
+                container.innerHTML = `
+                    <input type="text" id="detail-approval-note" placeholder="Ghi chú duyệt hoặc lý do từ chối..." class="w-56 sm:w-64 px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-indigo-600">
+                    <button type="button" onclick="approvePoFromDetail(${po.id})" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-2xs">Phê duyệt</button>
+                    <button type="button" onclick="rejectPoFromDetail(${po.id})" class="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-semibold shadow-2xs">Trả lại sửa</button>
+                    <button type="button" onclick="cancelPo(${po.id}, true)" class="px-3 py-2 border border-rose-300 text-rose-700 hover:bg-rose-50 rounded-lg text-xs font-semibold">Hủy</button>
+                `;
+            } else if (po.status === 'approved') {
+                container.innerHTML = `
+                    <button type="button" onclick="openReceivePoModal(${po.id})" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-2xs">Kiểm nhận &amp; Nhập kho</button>
+                    <button type="button" onclick="cancelPo(${po.id}, true)" class="px-3 py-2 border border-rose-300 text-rose-700 hover:bg-rose-50 rounded-lg text-xs font-semibold">Hủy đơn</button>
+                `;
+            } else {
+                container.innerHTML = '';
             }
         }
 
         function closeDetailPoModal() {
             document.getElementById('modal-detail-po').classList.add('hidden');
+            currentViewingPo = null;
+        }
+
+        function isDetailModalOpenFor(id) {
+            const modal = document.getElementById('modal-detail-po');
+            return modal && !modal.classList.contains('hidden') && currentViewingPo && Number(currentViewingPo.id) === Number(id);
         }
 
         // 5. CÁC HÀNH ĐỘNG DUYỆT / HỦY / GỬI DUYỆT
-        async function submitPo(id) {
+        async function submitPo(id, fromDetail = false) {
             if (!confirm('Bạn có chắc muốn gửi đơn hàng này đi phê duyệt?')) return;
             try {
                 const res = await fetch(`/api/v1/inventory/purchase-orders/${id}/submit`, {
                     method: 'POST',
                     headers: { 'X-CSRF-TOKEN': '{{ csrf_token() }}' }
                 });
+                const data = await res.json();
                 if (res.ok) {
                     notifyToast('Đã gửi phê duyệt đơn hàng thành công', 'success');
                     loadPurchaseOrders(currentPoPage);
+                    if ((fromDetail || isDetailModalOpenFor(id)) && data.data) {
+                        renderPoDetailModal(data.data);
+                    }
                 } else {
-                    const data = await res.json();
                     notifyToast(data.message || 'Không thể gửi duyệt', 'error');
                 }
             } catch (e) {
@@ -896,18 +1270,25 @@
             }
         }
 
-        async function approvePo(id) {
-            if (!confirm('Xác nhận phê duyệt đơn đặt hàng này?')) return;
+        async function approvePo(id, note = null, fromDetail = false) {
+            if (!fromDetail && !confirm('Xác nhận phê duyệt đơn đặt hàng này?')) return;
             try {
                 const res = await fetch(`/api/v1/inventory/purchase-orders/${id}/approve`, {
                     method: 'POST',
-                    headers: { 'X-CSRF-TOKEN': '{{ csrf_token() }}' }
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-TOKEN': '{{ csrf_token() }}'
+                    },
+                    body: JSON.stringify({ note: note || null })
                 });
+                const data = await res.json();
                 if (res.ok) {
                     notifyToast('Đã phê duyệt đơn hàng thành công!', 'success');
                     loadPurchaseOrders(currentPoPage);
+                    if ((fromDetail || isDetailModalOpenFor(id)) && data.data) {
+                        renderPoDetailModal(data.data);
+                    }
                 } else {
-                    const data = await res.json();
                     notifyToast(data.message || 'Không thể phê duyệt', 'error');
                 }
             } catch (e) {
@@ -915,9 +1296,20 @@
             }
         }
 
-        async function rejectPo(id) {
-            const note = prompt('Nhập lý do từ chối / yêu cầu chỉnh sửa lại đơn:');
+        function approvePoFromDetail(id) {
+            const noteInput = document.getElementById('detail-approval-note');
+            const note = noteInput ? noteInput.value.trim() : '';
+            approvePo(id, note || null, true);
+        }
+
+        async function rejectPo(id, providedNote = null, fromDetail = false) {
+            const note = fromDetail ? providedNote : prompt('Nhập lý do từ chối / yêu cầu chỉnh sửa lại đơn:');
             if (note === null) return;
+            if (fromDetail && !note) {
+                notifyToast('Vui lòng nhập lý do từ chối vào ô ghi chú trước khi trả lại đơn.', 'warning');
+                document.getElementById('detail-approval-note')?.focus();
+                return;
+            }
             try {
                 const res = await fetch(`/api/v1/inventory/purchase-orders/${id}/reject`, {
                     method: 'POST',
@@ -927,11 +1319,14 @@
                     },
                     body: JSON.stringify({ note: note })
                 });
+                const data = await res.json();
                 if (res.ok) {
                     notifyToast('Đã từ chối đơn hàng và chuyển về bản nháp', 'info');
                     loadPurchaseOrders(currentPoPage);
+                    if ((fromDetail || isDetailModalOpenFor(id)) && data.data) {
+                        renderPoDetailModal(data.data);
+                    }
                 } else {
-                    const data = await res.json();
                     notifyToast(data.message || 'Lỗi từ chối đơn', 'error');
                 }
             } catch (e) {
@@ -939,18 +1334,32 @@
             }
         }
 
-        async function cancelPo(id) {
-            if (!confirm('Bạn có chắc chắn muốn hủy đơn hàng này?')) return;
+        function rejectPoFromDetail(id) {
+            const noteInput = document.getElementById('detail-approval-note');
+            const note = noteInput ? noteInput.value.trim() : '';
+            rejectPo(id, note, true);
+        }
+
+        async function cancelPo(id, fromDetail = false) {
+            const note = prompt('Nhập lý do hủy đơn hàng (có thể để trống):');
+            if (note === null) return;
             try {
                 const res = await fetch(`/api/v1/inventory/purchase-orders/${id}/cancel`, {
                     method: 'POST',
-                    headers: { 'X-CSRF-TOKEN': '{{ csrf_token() }}' }
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-TOKEN': '{{ csrf_token() }}'
+                    },
+                    body: JSON.stringify({ note: note.trim() || null })
                 });
+                const data = await res.json();
                 if (res.ok) {
                     notifyToast('Đã hủy đơn hàng', 'info');
                     loadPurchaseOrders(currentPoPage);
+                    if ((fromDetail || isDetailModalOpenFor(id)) && data.data) {
+                        renderPoDetailModal(data.data);
+                    }
                 } else {
-                    const data = await res.json();
                     notifyToast(data.message || 'Không thể hủy đơn', 'error');
                 }
             } catch (e) {
@@ -978,8 +1387,8 @@
                 tbody.innerHTML = (po.items || []).map(item => `
                     <tr data-ingredient-id="${item.ingredient_id}">
                         <td class="py-2.5 px-3">
-                            <span class="font-bold text-slate-800">${item.ingredient_sku}</span> - ${item.ingredient_name}
-                            <div class="text-[10px] text-slate-400">ĐVT: ${item.base_uom}</div>
+                            <span class="font-bold text-slate-800">${escapeHtml(item.ingredient_sku || '')}</span> - ${escapeHtml(item.ingredient_name || '')}
+                            <div class="text-[10px] text-slate-400">ĐVT: ${escapeHtml(item.base_uom || '')}</div>
                         </td>
                         <td class="py-2.5 px-3 text-right font-medium text-slate-700">${item.quantity}</td>
                         <td class="py-2.5 px-3">
@@ -989,7 +1398,7 @@
                             <input type="number" step="1000" min="0" value="${item.unit_price}" required class="recv-item-price w-full px-2 py-1.5 text-xs text-right rounded border border-slate-300 focus:outline-none focus:ring-1 focus:ring-emerald-500 font-mono">
                         </td>
                         <td class="py-2.5 px-3">
-                            <input type="text" placeholder="Tự sinh nếu trống" value="${item.batch_no || ''}" class="recv-item-batch w-full px-2 py-1.5 text-xs rounded border border-slate-300 focus:outline-none focus:ring-1 focus:ring-emerald-500 font-mono">
+                            <input type="text" placeholder="Tự sinh nếu trống" value="${escapeHtml(item.batch_no || '')}" class="recv-item-batch w-full px-2 py-1.5 text-xs rounded border border-slate-300 focus:outline-none focus:ring-1 focus:ring-emerald-500 font-mono">
                         </td>
                         <td class="py-2.5 px-3">
                             <input type="date" value="${item.expiry_date || defaultExpStr}" required class="recv-item-expiry w-full px-2 py-1.5 text-xs rounded border border-emerald-300 focus:outline-none focus:ring-1 focus:ring-emerald-500 font-mono">
@@ -1042,12 +1451,15 @@
                     body: JSON.stringify({ items: items })
                 });
 
+                const data = await res.json();
                 if (res.ok) {
                     notifyToast('Đã nhập hàng vào kho và tính lại giá vốn thành công!', 'success');
                     closeReceivePoModal();
                     loadPurchaseOrders(currentPoPage);
+                    if (isDetailModalOpenFor(poId) && data.data) {
+                        renderPoDetailModal(data.data);
+                    }
                 } else {
-                    const data = await res.json();
                     notifyToast(data.message || 'Lỗi khi nhận hàng', 'error');
                 }
             } catch (e) {
@@ -1058,9 +1470,20 @@
             }
         }
 
+        function escapeHtml(value) {
+            if (value === null || value === undefined) return '';
+            return String(value)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
         function formatDate(dateStr) {
             if (!dateStr) return '';
             const d = new Date(dateStr);
+            if (Number.isNaN(d.getTime())) return '';
             return d.toLocaleDateString('vi-VN') + ' ' + d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
         }
 
