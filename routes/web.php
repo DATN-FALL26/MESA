@@ -272,6 +272,13 @@ Route::middleware('auth')->prefix('menu')->name('menu.')->group(function () {
 Route::prefix('inventory')->name('inventory.')->group(function () {
     Route::view('/ingredients', 'inventory.ingredients')->name('ingredients');
     Route::view('/suppliers', 'inventory.suppliers')->name('suppliers');
+    Route::get('/supplier-contracts', function () {
+        $branches = \App\Models\Branch::where('status', \App\Enums\BranchStatus::ACTIVE)->orderBy('id')->get();
+        $suppliers = \App\Models\Supplier::where('is_active', true)->orderBy('name')->get();
+        $ingredients = \App\Models\Ingredient::where('is_active', true)->orderBy('name')->get();
+
+        return view('inventory.supplier-contracts', compact('branches', 'suppliers', 'ingredients'));
+    })->name('supplier-contracts');
     Route::view('/recipes', 'inventory.recipes')->name('recipes');
     Route::get('/stock-movements', function () {
         $branches = \App\Models\Branch::where('status', \App\Enums\BranchStatus::ACTIVE)->orderBy('id')->get();

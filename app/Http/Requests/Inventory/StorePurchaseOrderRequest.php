@@ -25,6 +25,7 @@ class StorePurchaseOrderRequest extends FormRequest
             'branch_id' => ['required', 'integer', Rule::exists(ConstantHelper::TABLE_BRANCHES, 'id')],
             'warehouse_id' => ['required', 'integer', Rule::exists(ConstantHelper::TABLE_WAREHOUSES, 'id')],
             'supplier_id' => ['nullable', 'integer', Rule::exists(ConstantHelper::TABLE_SUPPLIERS, 'id')],
+            'supplier_contract_id' => ['nullable', 'integer', Rule::exists(ConstantHelper::TABLE_SUPPLIER_CONTRACTS, 'id')],
             'source' => ['nullable', Rule::enum(PurchaseOrderSource::class)],
             'note' => ['nullable', 'string', 'max:255'],
             'items' => ['required', 'array', 'min:1'],

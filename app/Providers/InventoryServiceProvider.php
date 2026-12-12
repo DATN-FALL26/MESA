@@ -17,6 +17,7 @@ use App\Repositories\Contracts\StockAdjustmentRepositoryInterface;
 use App\Repositories\Contracts\StockBatchRepositoryInterface;
 use App\Repositories\Contracts\StockLevelRepositoryInterface;
 use App\Repositories\Contracts\StockMovementRepositoryInterface;
+use App\Repositories\Contracts\SupplierContractRepositoryInterface;
 use App\Repositories\Contracts\SupplierDocumentRepositoryInterface;
 use App\Repositories\Contracts\SupplierRepositoryInterface;
 use App\Repositories\Eloquent\EloquentIngredientRepository;
@@ -26,6 +27,7 @@ use App\Repositories\Eloquent\EloquentStockAdjustmentRepository;
 use App\Repositories\Eloquent\EloquentStockBatchRepository;
 use App\Repositories\Eloquent\EloquentStockLevelRepository;
 use App\Repositories\Eloquent\EloquentStockMovementRepository;
+use App\Repositories\Eloquent\EloquentSupplierContractRepository;
 use App\Repositories\Eloquent\EloquentSupplierDocumentRepository;
 use App\Repositories\Eloquent\EloquentSupplierRepository;
 use Illuminate\Support\Facades\Event;
@@ -66,6 +68,11 @@ class InventoryServiceProvider extends ServiceProvider
         $this->app->bind(
             SupplierDocumentRepositoryInterface::class,
             EloquentSupplierDocumentRepository::class
+        );
+
+        $this->app->bind(
+            SupplierContractRepositoryInterface::class,
+            EloquentSupplierContractRepository::class
         );
 
         $this->app->bind(
