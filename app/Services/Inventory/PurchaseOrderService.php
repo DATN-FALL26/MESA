@@ -316,6 +316,8 @@ class PurchaseOrderService
                 foreach ($receivedItems as $item) {
                     $receivedMap[(int) $item['ingredient_id']] = [
                         'qty' => (float) $item['received_qty'],
+                        'loss_qty' => isset($item['loss_qty']) ? (float) $item['loss_qty'] : 0.0,
+                        'loss_note' => isset($item['loss_note']) && trim((string) $item['loss_note']) !== '' ? trim((string) $item['loss_note']) : null,
                         'unit_price' => isset($item['unit_price']) ? (float) $item['unit_price'] : null,
                         'batch_no' => isset($item['batch_no']) ? (string) $item['batch_no'] : null,
                         'expiry_date' => isset($item['expiry_date']) ? (string) $item['expiry_date'] : null,
@@ -325,6 +327,9 @@ class PurchaseOrderService
 
             $batchesCreated = 0;
             $totalReceivedAmount = 0.0;
+            $totalLossQty = 0.0;
+            $totalLossValue = 0.0;
+            $totalNetReceivedQty = 0.0;
             $hasDiscrepancy = false;
 
             foreach ($items as $poItem) {
@@ -333,38 +338,78 @@ class PurchaseOrderService
                     ? $receivedMap[$ingId]['qty']
                     : (float) $poItem->quantity;
 
+                $lossQty = isset($receivedMap[$ingId])
+                    ? $receivedMap[$ingId]['loss_qty']
+                    : 0.0;
+                $lossNote = $receivedMap[$ingId]['loss_note'] ?? null;
+
+                if ($lossQty < 0) {
+                    throw ValidationException::withMessages([
+                        'items' => 'Số lượng hao hụt không được nhỏ hơn 0.',
+                    ]);
+                }
+
+                if ($lossQty > $receivedQty + 0.0001) {
+                    throw ValidationException::withMessages([
+                        'items' => 'Số lượng hao hụt không được lớn hơn số lượng thực nhận từ nhà cung cấp.',
+                    ]);
+                }
+
+                $netReceivedQty = round(max(0.0, $receivedQty - $lossQty), 3);
+                $lossRate = $receivedQty > 0 ? round(($lossQty / $receivedQty) * 100, 2) : 0.0;
+
                 $unitPrice = (isset($receivedMap[$ingId]['unit_price']) && $receivedMap[$ingId]['unit_price'] !== null)
                     ? $receivedMap[$ingId]['unit_price']
                     : (float) $poItem->unit_price;
 
+                // Giá vốn thực tế trên 1 đơn vị sử dụng được (ví dụ: mua 5kg x 100k = 500k, hao hụt 0.5kg còn 4.5kg => 111.111,11 đ/kg)
+                $effectiveUnitCost = $netReceivedQty > 0
+                    ? round(($receivedQty * $unitPrice) / $netReceivedQty, 2)
+                    : $unitPrice;
+
                 $batchNo = $receivedMap[$ingId]['batch_no'] ?? $poItem->batch_no ?? null;
                 $expiryDate = $receivedMap[$ingId]['expiry_date'] ?? $poItem->expiry_date ?? null;
 
-                if (abs($receivedQty - (float) $poItem->quantity) > 0.0001) {
+                if (abs($receivedQty - (float) $poItem->quantity) > 0.0001 || $lossQty > 0.0001) {
                     $hasDiscrepancy = true;
                 }
                 $totalReceivedAmount += $receivedQty * $unitPrice;
+                $totalLossQty += $lossQty;
+                $totalLossValue += round($lossQty * $unitPrice, 2);
+                $totalNetReceivedQty += $netReceivedQty;
 
-                // Cập nhật số lượng thực nhận trên dòng PO item
+                // Cập nhật số lượng thực nhận, hao hụt và thực nhập kho trên dòng PO item
                 $poItem->update([
                     'received_qty' => $receivedQty,
+                    'loss_qty' => $lossQty,
+                    'net_received_qty' => $netReceivedQty,
+                    'loss_rate' => $lossRate,
+                    'loss_note' => $lossNote,
                     'unit_price' => $unitPrice,
                     'batch_no' => $batchNo,
                     'expiry_date' => $expiryDate,
                 ]);
 
-                // Nếu số lượng thực nhận > 0 thì ghi nhận biến động kho và tạo Lô hàng (Batch)
-                if ($receivedQty > 0) {
+                // Chỉ ghi nhận tồn kho & tạo lô hàng theo số lượng thực nhập sử dụng được (net_received_qty)
+                if ($netReceivedQty > 0) {
+                    $movementNote = $lossQty > 0
+                        ? "Nhập hàng từ NCC theo đơn {$po->po_no} (Nhận: {$receivedQty}, hao hụt: {$lossQty} [{$lossRate}%], nhập kho: {$netReceivedQty})"
+                        : "Nhập hàng từ NCC theo đơn {$po->po_no}";
+
+                    if ($lossNote !== null) {
+                        $movementNote .= " - Lý do: {$lossNote}";
+                    }
+
                     $dto = new StockMovementDTO(
                         warehouseId: (int) $po->warehouse_id,
                         ingredientId: $ingId,
                         movementType: MovementType::PURCHASE_IN,
-                        quantity: $receivedQty,
-                        unitCost: $unitPrice,
+                        quantity: $netReceivedQty,
+                        unitCost: $effectiveUnitCost,
                         refType: 'purchase_order',
                         refId: $po->id,
                         idempotencyKey: "po_{$po->id}_ing_{$ingId}",
-                        note: "Nhập hàng từ NCC theo đơn {$po->po_no}",
+                        note: $movementNote,
                         createdBy: $receiverId
                     );
 
@@ -380,9 +425,9 @@ class PurchaseOrderService
                         'ingredient_id' => $ingId,
                         'purchase_order_id' => $po->id,
                         'supplier_id' => $po->supplier_id,
-                        'initial_quantity' => $receivedQty,
-                        'current_quantity' => $receivedQty,
-                        'unit_cost' => $unitPrice,
+                        'initial_quantity' => $netReceivedQty,
+                        'current_quantity' => $netReceivedQty,
+                        'unit_cost' => $effectiveUnitCost,
                         'import_date' => now()->toDateString(),
                         'expiry_date' => $finalExpiry,
                         'created_by' => $receiverId,
@@ -408,6 +453,9 @@ class PurchaseOrderService
                     'items_count' => $items->count(),
                     'batches_created' => $batchesCreated,
                     'total_received_amount' => $totalReceivedAmount,
+                    'total_loss_qty' => round($totalLossQty, 3),
+                    'total_loss_value' => round($totalLossValue, 2),
+                    'total_net_received_qty' => round($totalNetReceivedQty, 3),
                     'has_discrepancy' => $hasDiscrepancy,
                 ]
             );

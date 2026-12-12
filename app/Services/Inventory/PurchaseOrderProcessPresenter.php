@@ -536,8 +536,15 @@ class PurchaseOrderProcessPresenter
         if (isset($newVal['total_received_amount'])) {
             $details[] = 'Giá trị thực nhận: ' . number_format((float) $newVal['total_received_amount'], 0, ',', '.') . ' đ';
         }
+        if (isset($newVal['total_loss_qty']) && (float) $newVal['total_loss_qty'] > 0) {
+            $lossQtyFormatted = rtrim(rtrim(number_format((float) $newVal['total_loss_qty'], 3, ',', '.'), '0'), ',');
+            $details[] = "Hao hụt sơ chế: {$lossQtyFormatted}";
+        }
+        if (isset($newVal['total_loss_value']) && (float) $newVal['total_loss_value'] > 0) {
+            $details[] = 'Giá trị hao hụt: ' . number_format((float) $newVal['total_loss_value'], 0, ',', '.') . ' đ';
+        }
         if (isset($newVal['has_discrepancy'])) {
-            $details[] = $newVal['has_discrepancy'] ? 'Có chênh lệch SL đặt / nhận' : 'Đủ số lượng đặt';
+            $details[] = $newVal['has_discrepancy'] ? 'Có chênh lệch SL đặt / nhận / hao hụt' : 'Đủ số lượng đặt';
         }
 
         return $details;
@@ -553,14 +560,23 @@ class PurchaseOrderProcessPresenter
         }
 
         $items = $po->items;
-        $hasDiscrepancy = $items->contains(fn ($i) => abs((float) $i->received_qty - (float) $i->quantity) > 0.0001);
+        $hasDiscrepancy = $items->contains(
+            fn ($i) => abs((float) $i->received_qty - (float) $i->quantity) > 0.0001 || (float) ($i->loss_qty ?? 0) > 0.0001
+        );
         $totalReceived = $items->sum(fn ($i) => (float) $i->received_qty * (float) $i->unit_price);
+        $totalLossQty = $items->sum(fn ($i) => (float) ($i->loss_qty ?? 0));
 
         $details = [
             'Số mặt hàng: ' . $items->count(),
             'Giá trị thực nhận: ' . number_format((float) $totalReceived, 0, ',', '.') . ' đ',
-            $hasDiscrepancy ? 'Có chênh lệch SL đặt / nhận' : 'Đủ số lượng đặt',
         ];
+
+        if ($totalLossQty > 0) {
+            $lossQtyFormatted = rtrim(rtrim(number_format((float) $totalLossQty, 3, ',', '.'), '0'), ',');
+            $details[] = "Hao hụt sơ chế: {$lossQtyFormatted}";
+        }
+
+        $details[] = $hasDiscrepancy ? 'Có chênh lệch SL đặt / nhận / hao hụt' : 'Đủ số lượng đặt';
 
         if ($po->relationLoaded('stockBatches') && $po->stockBatches->isNotEmpty()) {
             $details[] = 'Lô hàng khởi tạo: ' . $po->stockBatches->count();
