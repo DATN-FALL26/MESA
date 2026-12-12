@@ -289,6 +289,10 @@ Route::prefix('inventory')->name('inventory.')->group(function () {
         $warehouses = \App\Models\Warehouse::where('is_active', true)->with('branch')->orderBy('id')->get();
         return view('inventory.adjustments', compact('branches', 'warehouses'));
     })->name('adjustments');
+
+    Route::get('/reports', [\App\Http\Controllers\Inventory\InventoryReportController::class, 'index'])->name('reports');
+    Route::get('/reports/{report}', [\App\Http\Controllers\Inventory\InventoryReportController::class, 'show'])
+        ->where('report', '[a-z\-]+')->name('reports.show');
 });
 
 Route::middleware('auth')->prefix('payments')->name('payments.')->group(function () {
