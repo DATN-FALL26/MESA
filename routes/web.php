@@ -34,7 +34,11 @@ Route::middleware(['auth', 'permission:dashboard.view'])->prefix('admin')->name(
 });
 
 Route::get('/', function () {
-    return redirect()->route('admin.dashboard');
+    if (auth()->check()) {
+        return redirect()->route('admin.dashboard');
+    }
+
+    return view('welcome');
 });
 
 Route::middleware('guest')->group(function () {

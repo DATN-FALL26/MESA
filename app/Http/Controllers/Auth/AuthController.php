@@ -14,9 +14,34 @@ use Illuminate\View\View;
 
 class AuthController extends Controller
 {
-    public function showLogin(): View
+    public function showLogin(Request $request): View
     {
-        return view('auth.login');
+        $contexts = [
+            'admin' => [
+                'title' => 'Đăng nhập quản trị hệ thống',
+                'message' => 'Quản lý người dùng, vai trò, quyền và hoạt động toàn hệ thống.',
+            ],
+            'kitchen' => [
+                'title' => 'Đăng nhập quản lý bếp',
+                'message' => 'Theo dõi phiếu bếp, trạng thái món và luồng phục vụ.',
+            ],
+            'inventory' => [
+                'title' => 'Đăng nhập quản lý kho',
+                'message' => 'Quản lý nguyên liệu, nhập kho, điều chỉnh tồn và nhà cung cấp.',
+            ],
+            'sales' => [
+                'title' => 'Đăng nhập bán hàng',
+                'message' => 'Vào khu vực bán hàng, quản lý bàn và tạo đơn cho khách.',
+            ],
+        ];
+
+        $area = $request->query('area');
+        $context = is_string($area) && isset($contexts[$area]) ? $contexts[$area] : [
+            'title' => 'Đăng nhập hệ thống',
+            'message' => 'Nhập thông tin tài khoản của bạn để tiếp tục.',
+        ];
+
+        return view('auth.login', $context);
     }
 
     public function login(Request $request, BranchAccessService $branchAccess): RedirectResponse

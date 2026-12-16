@@ -127,6 +127,28 @@ class AuthFeatureTest extends TestCase
         $this->assertDatabaseMissing('user_roles', ['user_id' => $user->getKey()]);
     }
 
+    public function test_login_page_displays_the_selected_area_title(): void
+    {
+        $this->withoutVite();
+
+        $response = $this->get('/login?area=kitchen');
+
+        $response->assertOk();
+        $response->assertSee('Đăng nhập quản lý bếp');
+        $response->assertSee('Theo dõi phiếu bếp, trạng thái món và luồng phục vụ.');
+    }
+
+    public function test_login_page_falls_back_to_the_general_title_for_an_unknown_area(): void
+    {
+        $this->withoutVite();
+
+        $response = $this->get('/login?area=unknown');
+
+        $response->assertOk();
+        $response->assertSee('Đăng nhập hệ thống');
+        $response->assertSee('Nhập thông tin tài khoản của bạn để tiếp tục.');
+    }
+
     public function test_user_can_login_with_username(): void
     {
         $this->createUser([

@@ -54,10 +54,10 @@
                     <!-- Header -->
                     <div class="mb-4">
                         <h2 class="fw-bold text-dark fs-2">
-                            Đăng nhập hệ thống
+                            {{ $title }}
                         </h2>
                         <p class="text-muted small mt-1">
-                            Nhập thông tin tài khoản của bạn để tiếp tục.
+                            {{ $message }}
                         </p>
                     </div>
 
