@@ -73,11 +73,12 @@
         .todo ol { margin:6px 0 0; padding-left:20px; color:var(--ink-2); line-height:1.6; }
 
         .grid2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin-top:20px; }
+        .grid2.cols3 { grid-template-columns:repeat(3,minmax(0,1fr)); }
         .fig { background:var(--paper); border:1px solid var(--rule); padding:14px 16px 12px; min-width:0; }
         .fig.wide { grid-column:1 / -1; }
         .fig h3 { display:flex; gap:10px; align-items:baseline; margin:0 0 10px; font-size:13px; font-weight:600; }
         .fig h3 em { font:500 11px 'Fira Code',monospace; color:var(--ink-3); font-style:normal; }
-        @media (max-width:900px){ .grid2 { grid-template-columns:1fr; } .rpt-stamp { text-align:left; } }
+        @media (max-width:900px){ .grid2, .grid2.cols3 { grid-template-columns:1fr; } .rpt-stamp { text-align:left; } }
 
         .sheet { margin-top:20px; background:var(--paper); border:1px solid var(--rule); }
         .sheet-top { display:flex; flex-wrap:wrap; gap:10px; justify-content:space-between; align-items:center; padding:12px 16px; border-bottom:1px solid var(--rule); }
@@ -202,6 +203,12 @@
             </section>
         @endif
 
+        @if (!empty($data['note']))
+            <div style="margin-top:16px; border-left:3px solid var(--accent); background:#f4f8f6; padding:10px 16px; color:var(--ink-2); font-size:12.5px;">
+                {{ $data['note'] }}
+            </div>
+        @endif
+
         @if ($data['actions'])
             <section class="todo">
                 <div class="eyebrow" style="color:var(--warn)">Việc cần làm</div>
@@ -210,7 +217,10 @@
         @endif
 
         @if ($data['charts'])
-            <section class="grid2">
+            @php
+                $hasThirds = collect($data['charts'])->contains(fn ($c) => !empty($c['opts']['third']));
+            @endphp
+            <section class="grid2 {{ $hasThirds ? 'cols3' : '' }}">
                 @foreach ($data['charts'] as $i => $c)
                     <figure class="fig {{ ($c['opts']['span'] ?? 1) === 2 ? 'wide' : '' }}" style="margin:0">
                         <h3><em>H{{ $i + 1 }}</em>{{ $c['title'] }}</h3>

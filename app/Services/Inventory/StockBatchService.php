@@ -104,6 +104,54 @@ class StockBatchService
     }
 
     /**
+     * Hoàn lại số lượng vào các lô khi hoàn kho / điều chỉnh tăng kiểm kê.
+     * Ưu tiên hoàn vào các lô còn dư địa (current_quantity < initial_quantity) có hạn dùng xa nhất.
+     */
+    public function restoreFefo(int $warehouseId, int $ingredientId, float $restoreQuantity): void
+    {
+        if ($restoreQuantity <= 0) {
+            return;
+        }
+
+        DB::transaction(function () use ($warehouseId, $ingredientId, $restoreQuantity): void {
+            $batches = StockBatch::query()
+                ->where('warehouse_id', $warehouseId)
+                ->where('ingredient_id', $ingredientId)
+                ->whereIn('status', [StockBatchStatus::ACTIVE, StockBatchStatus::DEPLETED])
+                ->whereColumn('current_quantity', '<', 'initial_quantity')
+                ->orderByDesc('expiry_date')
+                ->orderByDesc('id')
+                ->lockForUpdate()
+                ->get();
+
+            $remaining = $restoreQuantity;
+            foreach ($batches as $batch) {
+                if ($remaining <= 0) {
+                    break;
+                }
+
+                $capacity = (float) $batch->initial_quantity - (float) $batch->current_quantity;
+                if ($capacity <= 0) {
+                    continue;
+                }
+
+                $addQty = min($capacity, $remaining);
+                $this->batchRepository->updateQuantity($batch, (float) $batch->current_quantity + $addQty);
+                $remaining -= $addQty;
+            }
+
+            if ($remaining > 0) {
+                Log::notice('Hoàn kho vượt quá dung lượng các lô hiện có (Unallocated restore remainder):', [
+                    'warehouse_id' => $warehouseId,
+                    'ingredient_id' => $ingredientId,
+                    'requested' => $restoreQuantity,
+                    'unallocated' => $remaining,
+                ]);
+            }
+        });
+    }
+
+    /**
      * @return Collection<int, StockBatch>
      */
     public function getExpiringBatches(int $daysThreshold = 3, ?int $warehouseId = null): Collection

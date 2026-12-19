@@ -136,7 +136,7 @@ class InventoryReportService
         return compact('id', 'type', 'title', 'labels', 'datasets', 'opts');
     }
 
-    /** Lượng xuất bình quân/ngày (bán + hao hụt) theo [kho-nguyên liệu]. */
+    /** Lượng xuất ròng bình quân/ngày (xuất bán - trả hàng bán + hao hụt) theo [kho-nguyên liệu]. */
     private function dailyOutMap(array $wh, int $days): Collection
     {
         if (! $wh) {
@@ -145,9 +145,9 @@ class InventoryReportService
 
         return DB::table('stock_movements')
             ->whereIn('warehouse_id', $wh)
-            ->whereIn('movement_type', ['sale_out', 'waste'])
+            ->whereIn('movement_type', ['sale_out', 'sale_return', 'waste'])
             ->where('created_at', '>=', now()->subDays($days)->startOfDay())
-            ->selectRaw('warehouse_id, ingredient_id, SUM(ABS(quantity)) / ? as avg_out', [$days])
+            ->selectRaw("warehouse_id, ingredient_id, GREATEST(0, SUM(CASE WHEN movement_type = 'sale_return' THEN -ABS(quantity) ELSE ABS(quantity) END)) / ? as avg_out", [$days])
             ->groupBy('warehouse_id', 'ingredient_id')
             ->get()
             ->keyBy(fn ($r) => $r->warehouse_id.'-'.$r->ingredient_id);
@@ -234,13 +234,9 @@ class InventoryReportService
         $expRisk = $batches->where('days', '<=', 3)->sum('value');
 
         $moves = $this->movementSummary($ctx['wh'], $ctx['from'], $ctx['to']);
-        $wasteBase = $moves['sale_out'] + $moves['waste'];
+        $netSaleOut = max(0.0, $moves['sale_out'] - $moves['sale_return']);
+        $wasteBase = $netSaleOut + $moves['waste'];
         $wastePct = $wasteBase > 0 ? $moves['waste'] / $wasteBase * 100 : 0;
-        $cogs = $moves['sale_out'];
-        $avgStock = max($totalValue, 1);
-        $days = max($ctx['from']->diffInDays($ctx['to']) + 1, 1);
-        $turnover = $cogs / $avgStock * (365 / $days);
-        $doh = $cogs > 0 ? $avgStock / ($cogs / $days) : 0;
 
         $openPo = DB::table('purchase_orders as p')
             ->join('purchase_order_items as pi', 'pi.purchase_order_id', '=', 'p.id')
@@ -252,8 +248,8 @@ class InventoryReportService
         // Giá trị theo kho
         $byWh = $stock->groupBy('wh_name')->map(fn ($g) => round($g->sum('value')));
 
-        // Xu hướng giá trị tồn 30 ngày (dựng ngược từ tồn hiện tại và biến động)
-        $trend = $this->valueTrend($ctx['wh'], 30, $totalValue);
+        // Giá trị nhập & xuất thực tế theo ngày trong kỳ đang lọc
+        $dailyFlow = $this->dailyInOutTrend($ctx['wh'], $ctx['from'], $ctx['to']);
 
         // Cơ cấu theo loại nguyên liệu
         $byType = $stock->groupBy('ingredient_type')->map(fn ($g) => round($g->sum('value')));
@@ -275,17 +271,19 @@ class InventoryReportService
         return [
             'kpis' => [
                 $this->kpi('Tổng giá trị tồn', $this->money($totalValue), $stock->count().' mã hàng', 'info'),
-                $this->kpi('Vòng quay tồn (năm hóa)', $this->num($turnover, 1).' lần', 'Số ngày tồn (DOH): '.$this->num($doh, 1), $turnover >= 12 ? 'ok' : 'warn'),
                 $this->kpi('Dưới mức tối thiểu', $this->num($below, 0).' mã', $this->pct($below / $items * 100).' tổng mã', $below === 0 ? 'ok' : ($below / $items > .15 ? 'bad' : 'warn')),
                 $this->kpi('Giá trị sắp / đã hết hạn (≤3 ngày)', $this->money($expRisk), $batches->where('days', '<=', 3)->count().' lô', $expRisk > 0 ? 'bad' : 'ok'),
                 $this->kpi('Tỷ lệ hao hụt kỳ này', $this->pct($wastePct), 'Giá trị: '.$this->money($moves['waste']), $wastePct > 5 ? 'bad' : ($wastePct > 2 ? 'warn' : 'ok')),
                 $this->kpi('Đơn nhập đang mở', $this->num((float) ($openPo->c ?? 0), 0).' đơn', $this->money($openPo->v ?? 0), 'info'),
             ],
             'charts' => [
-                $this->chart('trend', 'line', 'Xu hướng giá trị tồn 30 ngày', array_keys($trend), [['label' => 'Giá trị tồn', 'data' => array_values($trend), 'color' => 'indigo']], ['unit' => 'vnd', 'span' => 2]),
-                $this->chart('type', 'doughnut', 'Cơ cấu giá trị tồn theo loại', $byType->keys()->all(), [['label' => 'Giá trị', 'data' => $byType->values()->all()]], ['unit' => 'vnd']),
-                $this->chart('wh', 'bar', 'Giá trị tồn theo kho', $byWh->keys()->all(), [['label' => 'Giá trị', 'data' => $byWh->values()->all(), 'color' => 'emerald']], ['unit' => 'vnd']),
-                $this->chart('exp', 'bar', 'Giá trị tồn theo nhóm hạn dùng', array_keys($buckets), [['label' => 'Giá trị', 'data' => array_map('round', array_values($buckets)), 'color' => ['rose', 'orange', 'amber', 'emerald']]], ['unit' => 'vnd']),
+                $this->chart('inout', 'bar', 'Giá trị nhập & xuất thực tế theo ngày', $dailyFlow['labels'], [
+                    ['label' => 'Nhập kho (mua + trả hàng)', 'data' => $dailyFlow['in'], 'color' => 'emerald'],
+                    ['label' => 'Xuất kho (bán + hao hụt)', 'data' => $dailyFlow['out'], 'color' => 'rose'],
+                ], ['unit' => 'vnd', 'span' => 2]),
+                $this->chart('type', 'doughnut', 'Cơ cấu giá trị tồn theo loại', $byType->keys()->all(), [['label' => 'Giá trị', 'data' => $byType->values()->all()]], ['unit' => 'vnd', 'third' => true]),
+                $this->chart('wh', 'bar', 'Giá trị tồn theo kho', $byWh->keys()->all(), [['label' => 'Giá trị', 'data' => $byWh->values()->all(), 'color' => 'emerald']], ['unit' => 'vnd', 'third' => true]),
+                $this->chart('exp', 'bar', 'Giá trị tồn theo nhóm hạn dùng', array_keys($buckets), [['label' => 'Giá trị', 'data' => array_map('round', array_values($buckets)), 'color' => ['rose', 'orange', 'amber', 'emerald']]], ['unit' => 'vnd', 'third' => true]),
             ],
             'columns' => [
                 ['key' => 'type', 'label' => 'Loại cảnh báo', 'type' => 'text'],
@@ -307,7 +305,7 @@ class InventoryReportService
     /** Tổng giá trị biến động theo loại trong khoảng. */
     private function movementSummary(array $wh, Carbon $from, Carbon $to): array
     {
-        $res = ['sale_out' => 0.0, 'waste' => 0.0, 'purchase_in' => 0.0];
+        $res = ['sale_out' => 0.0, 'sale_return' => 0.0, 'waste' => 0.0, 'purchase_in' => 0.0, 'adjust' => 0.0];
         if (! $wh) {
             return $res;
         }
@@ -329,24 +327,27 @@ class InventoryReportService
             ->whereIn('sm.warehouse_id', $wh);
     }
 
-    /** @return array<string, float> */
-    private function valueTrend(array $wh, int $days, float $currentValue): array
+    /** @return array{labels: array<int, string>, in: array<int, float>, out: array<int, float>} */
+    private function dailyInOutTrend(array $wh, Carbon $from, Carbon $to): array
     {
-        $start = now()->subDays($days - 1)->startOfDay();
-        $net = $wh ? $this->movementBase($wh)
-            ->where('sm.created_at', '>=', $start)
-            ->selectRaw('DATE(sm.created_at) as d, SUM(sm.quantity * COALESCE(sm.unit_cost, sl.avg_cost, 0)) as v')
-            ->groupBy('d')->pluck('v', 'd') : collect();
-
-        $series = [];
-        $value = $currentValue;
-        for ($i = 0; $i < $days; $i++) {
-            $d = now()->subDays($i);
-            $series[$d->format('d/m')] = round($value);
-            $value -= (float) ($net[$d->toDateString()] ?? 0);
+        if (! $wh) {
+            return ['labels' => [], 'in' => [], 'out' => []];
         }
 
-        return array_reverse($series, true);
+        $rows = $this->movementBase($wh)
+            ->whereBetween('sm.created_at', [$from, $to])
+            ->selectRaw("DATE(sm.created_at) as d,
+                SUM(CASE WHEN sm.movement_type IN ('purchase_in', 'sale_return') THEN ABS(sm.quantity) * COALESCE(sm.unit_cost, sl.avg_cost, 0) ELSE 0 END) as in_v,
+                SUM(CASE WHEN sm.movement_type IN ('sale_out', 'waste') THEN ABS(sm.quantity) * COALESCE(sm.unit_cost, sl.avg_cost, 0) ELSE 0 END) as out_v")
+            ->groupBy('d')
+            ->orderBy('d')
+            ->get();
+
+        return [
+            'labels' => $rows->map(fn ($r) => Carbon::parse($r->d)->format('d/m'))->all(),
+            'in' => $rows->map(fn ($r) => round((float) $r->in_v))->all(),
+            'out' => $rows->map(fn ($r) => round((float) $r->out_v))->all(),
+        ];
     }
 
     // ------------------------------------------------------------------
@@ -362,16 +363,7 @@ class InventoryReportService
         $out = $rows->where('status', 'Hết hàng')->count();
         $count = max($rows->count(), 1);
 
-        // ABC
         $sorted = $rows->sortByDesc('value')->values();
-        $cum = 0;
-        $abc = ['A' => 0, 'B' => 0, 'C' => 0];
-        foreach ($sorted as $r) {
-            $cum += $r->value;
-            $share = $total > 0 ? $cum / $total : 1;
-            $r->abc = $share <= .8 ? 'A' : ($share <= .95 ? 'B' : 'C');
-            $abc[$r->abc]++;
-        }
         $top = $sorted->take(10);
         $lowest = $rows->filter(fn ($r) => $r->min_stock > 0)->sortBy(fn ($r) => $r->quantity / $r->min_stock)->take(10);
         $byStatus = $rows->groupBy('status')->map->count();
@@ -382,10 +374,9 @@ class InventoryReportService
                 $this->kpi('Dưới tối thiểu / hết', $bad.' mã', $out.' mã đã hết hàng', $bad ? 'bad' : 'ok'),
                 $this->kpi('Sắp chạm ngưỡng', $warn.' mã', 'Trong vòng 25% trên mức tối thiểu', $warn ? 'warn' : 'ok'),
                 $this->kpi('Tỷ lệ mã bình thường', $this->pct(($count - $bad - $warn) / $count * 100), 'Mục tiêu ≥ 90%', ($count - $bad - $warn) / $count >= .9 ? 'ok' : 'warn'),
-                $this->kpi('Nhóm A (80% giá trị)', $abc['A'].' mã', 'B: '.$abc['B'].' · C: '.$abc['C'], 'info'),
             ],
             'charts' => [
-                $this->chart('top', 'bar', 'Top 10 giá trị tồn (Pareto ABC)', $top->pluck('name')->all(), [['label' => 'Giá trị tồn', 'data' => $top->pluck('value')->map(fn ($v) => round($v))->all(), 'color' => 'indigo']], ['unit' => 'vnd', 'horizontal' => true, 'span' => 2]),
+                $this->chart('top', 'bar', 'Top 10 nguyên liệu giá trị tồn cao nhất', $top->pluck('name')->all(), [['label' => 'Giá trị tồn', 'data' => $top->pluck('value')->map(fn ($v) => round($v))->all(), 'color' => 'indigo']], ['unit' => 'vnd', 'horizontal' => true]),
                 $this->chart('status', 'doughnut', 'Trạng thái tồn kho', $byStatus->keys()->all(), [['label' => 'Số mã', 'data' => $byStatus->values()->all(), 'color' => $byStatus->keys()->map(fn ($k) => match ($k) { 'Bình thường' => 'emerald', 'Sắp chạm ngưỡng' => 'amber', default => 'rose' })->all()]], ['unit' => 'num']),
                 $this->chart('cover', 'bar', 'Tồn / Tối thiểu — 10 mã thấp nhất', $lowest->pluck('name')->all(), [['label' => 'Tồn', 'data' => $lowest->pluck('quantity')->map(fn ($v) => round((float) $v, 2))->all(), 'color' => 'sky'], ['label' => 'Tối thiểu', 'data' => $lowest->pluck('min_stock')->map(fn ($v) => round((float) $v, 2))->all(), 'color' => 'rose']], ['unit' => 'num', 'span' => 2]),
             ],
@@ -399,13 +390,12 @@ class InventoryReportService
                 ['key' => 'avg_cost', 'label' => 'Giá vốn BQ', 'type' => 'money'],
                 ['key' => 'value', 'label' => 'Giá trị tồn', 'type' => 'money'],
                 ['key' => 'days_left', 'label' => 'Đủ dùng (ngày)', 'type' => 'num', 'dec' => 1],
-                ['key' => 'abc', 'label' => 'ABC', 'type' => 'text'],
                 ['key' => 'status', 'label' => 'Trạng thái', 'type' => 'badge'],
             ],
             'rows' => $sorted->sortBy(fn ($r) => ['bad' => 0, 'warn' => 1, 'ok' => 2][$r->tone])->map(fn ($r) => [
                 'wh' => $r->wh_name, 'sku' => $r->sku, 'name' => $r->name, 'uom' => $r->base_uom,
                 'qty' => (float) $r->quantity, 'min' => (float) $r->min_stock, 'avg_cost' => (float) $r->avg_cost,
-                'value' => $r->value, 'days_left' => $r->days_left, 'abc' => $r->abc,
+                'value' => $r->value, 'days_left' => $r->days_left,
                 'status' => $r->status, 'status_tone' => $r->tone,
             ])->values()->all(),
             'table_title' => 'Chi tiết tồn kho (ưu tiên dòng cảnh báo)',
@@ -652,53 +642,65 @@ class InventoryReportService
 
     private function cogs(array $ctx): array
     {
-        $daily = DB::table('daily_sales_summary')
-            ->whereBetween('sales_date', [$ctx['from']->toDateString(), $ctx['to']->toDateString()])
-            ->when($ctx['branch_id'], fn ($q, $b) => $q->where('branch_id', $b))
-            ->selectRaw('sales_date, SUM(net_revenue) as rev, SUM(total_cogs) as cogs, SUM(gross_profit) as gp')
-            ->groupBy('sales_date')->orderBy('sales_date')->get();
+        $baseQuery = DB::table('order_items as oi')
+            ->join('orders as o', 'o.id', '=', 'oi.order_id')
+            ->whereBetween('o.created_at', [$ctx['from'], $ctx['to']])
+            ->where('o.status', '!=', 'cancelled')
+            ->where('oi.status', '!=', 'cancelled')
+            ->when($ctx['branch_id'], fn ($q, $b) => $q->where('o.branch_id', $b));
 
-        $rev = (float) $daily->sum('rev'); $cogs = (float) $daily->sum('cogs'); $gp = (float) $daily->sum('gp');
+        $daily = (clone $baseQuery)
+            ->selectRaw('DATE(o.created_at) as sales_date,
+                COALESCE(SUM(oi.line_total), 0) as rev,
+                COALESCE(SUM(oi.cogs_total), 0) as cogs,
+                COALESCE(SUM(COALESCE(oi.gross_profit, oi.line_total - COALESCE(oi.cogs_total, 0))), 0) as gp')
+            ->groupBy('sales_date')
+            ->orderBy('sales_date')
+            ->get();
+
+        $rev = (float) $daily->sum('rev');
+        $cogs = (float) $daily->sum('cogs');
+        $gp = (float) $daily->sum('gp');
         $fc = $rev > 0 ? $cogs / $rev * 100 : 0;
 
-        $items = DB::table('daily_item_sales as d')
-            ->join('menu_items as m', 'm.id', '=', 'd.menu_item_id')
-            ->whereBetween('d.sales_date', [$ctx['from']->toDateString(), $ctx['to']->toDateString()])
-            ->when($ctx['branch_id'], fn ($q, $b) => $q->where('d.branch_id', $b))
-            ->selectRaw('m.name, SUM(d.quantity) as qty, SUM(d.gross_revenue) as rev, SUM(d.total_cogs) as cogs, SUM(d.gross_profit) as gp')
-            ->groupBy('m.id', 'm.name')->get();
+        $items = (clone $baseQuery)
+            ->join('menu_items as m', 'm.id', '=', 'oi.menu_item_id')
+            ->selectRaw('m.name,
+                COALESCE(SUM(oi.quantity), 0) as qty,
+                COALESCE(SUM(oi.line_total), 0) as rev,
+                COALESCE(SUM(oi.cogs_total), 0) as cogs,
+                COALESCE(SUM(COALESCE(oi.gross_profit, oi.line_total - COALESCE(oi.cogs_total, 0))), 0) as gp')
+            ->groupBy('m.id', 'm.name')
+            ->get()
+            ->map(function ($r) {
+                $r->margin = $r->rev > 0 ? $r->gp / $r->rev * 100 : 0;
+                $r->foodcost = $r->rev > 0 ? $r->cogs / $r->rev * 100 : 0;
 
-        $avgQty = $items->count() ? $items->avg('qty') * 0.7 : 0;
-        $totRev = (float) $items->sum('rev');
-        $avgMargin = $totRev > 0 ? $items->sum('gp') / $totRev * 100 : 0;
-        $items = $items->map(function ($r) use ($avgQty, $avgMargin) {
-            $r->margin = $r->rev > 0 ? $r->gp / $r->rev * 100 : 0;
-            $r->foodcost = $r->rev > 0 ? $r->cogs / $r->rev * 100 : 0;
-            $pop = $r->qty >= $avgQty; $hi = $r->margin >= $avgMargin;
-            [$r->cls, $r->tone] = match (true) {
-                $pop && $hi => ['Ngôi sao – giữ & đẩy mạnh', 'ok'],
-                ! $pop && $hi => ['Lãi cao – bán chậm: quảng bá', 'info'],
-                $pop && ! $hi => ['Bán chạy – lãi thấp: xem giá/định lượng', 'warn'],
-                default => ['Cần xem xét loại bỏ', 'bad'],
-            };
+                return $r;
+            })
+            ->sortByDesc('rev')
+            ->values();
 
-            return $r;
-        })->sortBy('margin')->values();
-
-        $low = $items->take(10);
+        $topRev = $items->take(10);
+        $topGp = $items->sortByDesc('gp')->take(10)->values();
+        $lowMargin = $items->filter(fn ($r) => $r->rev > 0)->sortBy('margin')->take(10);
+        $note = $ctx['warehouse_id']
+            ? 'Lưu ý: Doanh thu và giá vốn được tổng hợp theo chi nhánh từ đơn hàng thực tế (orders/order_items), không tách riêng theo từng kho.'
+            : 'Số liệu lấy trực tiếp từ đơn hàng thực tế (orders/order_items), đã loại bỏ đơn và món bị hủy.';
 
         return [
+            'note' => $note,
             'kpis' => [
-                $this->kpi('Doanh thu thuần', $this->money($rev), '', 'info'),
-                $this->kpi('Giá vốn hàng bán', $this->money($cogs), '', 'info'),
+                $this->kpi('Doanh thu bán hàng', $this->money($rev), $items->sum('qty').' món đã bán', 'info'),
+                $this->kpi('Giá vốn hàng bán (COGS)', $this->money($cogs), 'Chốt khi bếp hoàn thành / phục vụ', 'info'),
                 $this->kpi('Lợi nhuận gộp', $this->money($gp), 'Biên: '.$this->pct($rev > 0 ? $gp / $rev * 100 : 0), $gp >= 0 ? 'ok' : 'bad'),
-                $this->kpi('Food cost %', $this->pct($fc), 'Tham khảo 30–35%', $fc > 38 ? 'bad' : ($fc > 35 ? 'warn' : 'ok')),
+                $this->kpi('Food cost %', $this->pct($fc), 'Tham khảo F&B: 30–35%', $fc > 38 ? 'bad' : ($fc > 35 ? 'warn' : 'ok')),
             ],
             'charts' => [
-                $this->chart('fc', 'line', 'Food cost % theo ngày', $daily->map(fn ($d) => Carbon::parse($d->sales_date)->format('d/m'))->all(), [['label' => 'Food cost %', 'data' => $daily->map(fn ($d) => $d->rev > 0 ? round($d->cogs / $d->rev * 100, 1) : 0)->all(), 'color' => 'rose']], ['unit' => 'pct', 'span' => 2]),
                 $this->chart('rc', 'bar', 'Doanh thu vs Giá vốn theo ngày', $daily->map(fn ($d) => Carbon::parse($d->sales_date)->format('d/m'))->all(), [['label' => 'Doanh thu', 'data' => $daily->pluck('rev')->map(fn ($v) => round((float) $v))->all(), 'color' => 'emerald'], ['label' => 'Giá vốn', 'data' => $daily->pluck('cogs')->map(fn ($v) => round((float) $v))->all(), 'color' => 'rose']], ['unit' => 'vnd', 'span' => 2]),
-                $this->chart('low', 'bar', '10 món biên lợi nhuận thấp nhất (%)', $low->pluck('name')->all(), [['label' => 'Biên LN %', 'data' => $low->pluck('margin')->map(fn ($v) => round($v, 1))->all(), 'color' => 'amber']], ['unit' => 'pct', 'horizontal' => true]),
-                $this->chart('mx', 'scatter', 'Ma trận món: Số lượng bán × Biên LN %', [], [['label' => 'Món', 'data' => $items->map(fn ($r) => ['x' => (int) $r->qty, 'y' => round($r->margin, 1), 'name' => $r->name])->all(), 'color' => 'indigo']], ['unit' => 'pct', 'xlabel' => 'Số lượng bán', 'ylabel' => 'Biên LN %']),
+                $this->chart('topgp', 'bar', 'Top 10 món lợi nhuận gộp cao nhất', $topGp->pluck('name')->all(), [['label' => 'Lợi nhuận gộp', 'data' => $topGp->pluck('gp')->map(fn ($v) => round((float) $v))->all(), 'color' => 'emerald']], ['unit' => 'vnd', 'horizontal' => true, 'third' => true]),
+                $this->chart('toprev', 'bar', 'Top 10 món doanh thu cao nhất', $topRev->pluck('name')->all(), [['label' => 'Doanh thu', 'data' => $topRev->pluck('rev')->map(fn ($v) => round((float) $v))->all(), 'color' => 'indigo'], ['label' => 'Giá vốn', 'data' => $topRev->pluck('cogs')->map(fn ($v) => round((float) $v))->all(), 'color' => 'amber']], ['unit' => 'vnd', 'horizontal' => true, 'third' => true]),
+                $this->chart('low', 'bar', '10 món biên lợi nhuận thấp nhất (%)', $lowMargin->pluck('name')->all(), [['label' => 'Biên LN %', 'data' => $lowMargin->pluck('margin')->map(fn ($v) => round($v, 1))->all(), 'color' => 'amber']], ['unit' => 'pct', 'horizontal' => true, 'third' => true]),
             ],
             'columns' => [
                 ['key' => 'name', 'label' => 'Món', 'type' => 'text'],
@@ -708,13 +710,12 @@ class InventoryReportService
                 ['key' => 'gp', 'label' => 'Lợi nhuận gộp', 'type' => 'money'],
                 ['key' => 'fc', 'label' => 'Food cost %', 'type' => 'pct'],
                 ['key' => 'margin', 'label' => 'Biên LN %', 'type' => 'pct'],
-                ['key' => 'cls', 'label' => 'Phân loại', 'type' => 'badge'],
             ],
             'rows' => $items->map(fn ($r) => [
                 'name' => $r->name, 'qty' => (int) $r->qty, 'rev' => (float) $r->rev, 'cogs' => (float) $r->cogs, 'gp' => (float) $r->gp,
-                'fc' => $r->foodcost, 'margin' => $r->margin, 'cls' => $r->cls, 'cls_tone' => $r->tone,
+                'fc' => $r->foodcost, 'margin' => $r->margin,
             ])->all(),
-            'table_title' => 'Hiệu quả theo món (Menu engineering)',
+            'table_title' => 'Hiệu quả doanh thu & giá vốn theo món',
         ];
     }
 

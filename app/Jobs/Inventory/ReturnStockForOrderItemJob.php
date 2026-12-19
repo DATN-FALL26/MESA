@@ -10,6 +10,7 @@ use App\Enums\WarehouseType;
 use App\Models\OrderItem;
 use App\Models\Warehouse;
 use App\Services\Inventory\RecipeExplosionService;
+use App\Services\Inventory\StockBatchService;
 use App\Services\Inventory\StockLedgerService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -35,7 +36,7 @@ class ReturnStockForOrderItemJob implements ShouldQueue
         public ?string $reason = null,
     ) {}
 
-    public function handle(RecipeExplosionService $explosion, StockLedgerService $ledger): void
+    public function handle(RecipeExplosionService $explosion, StockLedgerService $ledger, StockBatchService $batchService): void
     {
         $orderItem = OrderItem::with([
             'order',
@@ -98,19 +99,20 @@ class ReturnStockForOrderItemJob implements ShouldQueue
             ->map(fn ($cost) => (float) $cost)
             ->toArray();
 
-        DB::transaction(function () use ($consumedIngredients, $warehouse, $orderItem, $ledger, $avgCosts): void {
+        DB::transaction(function () use ($consumedIngredients, $warehouse, $orderItem, $ledger, $batchService, $avgCosts): void {
             foreach ($consumedIngredients as $ingredient) {
                 if ($ingredient->quantity <= 0) {
                     continue;
                 }
 
                 $unitCost = (float) ($avgCosts[$ingredient->ingredientId] ?? 0.0);
+                $qtyToReturn = abs($ingredient->quantity);
 
                 $dto = new StockMovementDTO(
                     warehouseId: $warehouse->id,
                     ingredientId: $ingredient->ingredientId,
                     movementType: MovementType::SALE_RETURN,
-                    quantity: abs($ingredient->quantity), // Số lượng dương biểu thị nhập hoàn kho
+                    quantity: $qtyToReturn, // Số lượng dương biểu thị nhập hoàn kho
                     unitCost: $unitCost > 0 ? $unitCost : null,
                     refType: 'order_item',
                     refId: $orderItem->id,
@@ -120,6 +122,7 @@ class ReturnStockForOrderItemJob implements ShouldQueue
                 );
 
                 $ledger->recordMovement($dto);
+                $batchService->restoreFefo($warehouse->id, $ingredient->ingredientId, $qtyToReturn);
             }
 
             // Đặt lại stock_deducted_at và các trường giá vốn về null để chống hoàn kho lần 2
