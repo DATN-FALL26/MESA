@@ -9,14 +9,21 @@ use App\Enums\PurchaseOrderStatus;
 use App\Models\AuditLog;
 use App\Models\PurchaseOrder;
 use App\Models\User;
+use Carbon\Carbon;
 
 class PurchaseOrderProcessPresenter
 {
+    public const HIGH_LOSS_RATE_THRESHOLD = 5.0;
+
+    public const SLA_HOURS_WARNING = 24;
+
     /**
      * Xây dựng dữ liệu tiến trình 4 bước và lịch sử chi tiết duyệt nhập hàng cho 1 lệnh nhập.
      *
      * @return array{
      *     approval_request: array<string, mixed>|null,
+     *     approval_round: int,
+     *     qc_alert: array<string, mixed>,
      *     process_steps: array<int, array<string, mixed>>,
      *     process_timeline: array<int, array<string, mixed>>
      * }
@@ -31,7 +38,9 @@ class PurchaseOrderProcessPresenter
             ? $this->buildTimelineFromAuditLogs($po, $auditLogs)
             : $this->buildFallbackTimeline($po, $approvalRequest, $kitchenCheckin);
 
-        $steps = $this->buildProcessSteps($po, $approvalRequest, $timeline, $kitchenCheckin !== null);
+        $approvalRound = $this->resolveApprovalRound($timeline, $po, $approvalRequest);
+        $qcAlert = $this->buildQcAlert($po);
+        $steps = $this->buildProcessSteps($po, $approvalRequest, $timeline, $kitchenCheckin !== null, $approvalRound, $qcAlert);
 
         return [
             'approval_request' => $approvalRequest ? [
@@ -44,6 +53,8 @@ class PurchaseOrderProcessPresenter
                 'decided_at' => $approvalRequest->decided_at?->toIso8601String(),
                 'note' => $approvalRequest->note,
             ] : null,
+            'approval_round' => $approvalRound,
+            'qc_alert' => $qcAlert,
             'process_steps' => $steps,
             'process_timeline' => $timeline,
         ];
@@ -285,10 +296,17 @@ class PurchaseOrderProcessPresenter
 
     /**
      * @param array<int, array<string, mixed>> $timeline
+     * @param array<string, mixed> $qcAlert
      * @return array<int, array<string, mixed>>
      */
-    private function buildProcessSteps(PurchaseOrder $po, $approvalRequest, array $timeline, bool $isKitchenCheckin): array
-    {
+    private function buildProcessSteps(
+        PurchaseOrder $po,
+        $approvalRequest,
+        array $timeline,
+        bool $isKitchenCheckin,
+        int $approvalRound,
+        array $qcAlert
+    ): array {
         $lastByAction = [];
         foreach ($timeline as $event) {
             $lastByAction[$event['action']] = $event;
@@ -302,14 +320,19 @@ class PurchaseOrderProcessPresenter
         $receivedEvent = $lastByAction['purchase_order_received'] ?? null;
 
         $status = $po->status;
+        $roundSuffix = $approvalRound > 1 ? " (Vòng {$approvalRound})" : '';
 
         // Step 1: Lập lệnh
+        $step1Timestamp = $createdEvent['timestamp'] ?? $po->created_at?->toIso8601String();
         $step1 = [
             'key' => 'created',
             'label' => 'Lập lệnh nhập',
+            'owner_role' => $isKitchenCheckin ? 'Bếp (Check-in)' : 'Thủ kho / Bếp trưởng',
             'state' => 'done',
             'actor_name' => $createdEvent['actor_name'] ?? $this->resolveUserName($po->creator),
-            'timestamp' => $createdEvent['timestamp'] ?? $po->created_at?->toIso8601String(),
+            'timestamp' => $step1Timestamp,
+            'duration_text' => null,
+            'sla_warning' => false,
             'summary' => $isKitchenCheckin ? 'Đồng bộ từ Bếp check-in' : ($po->source?->label() ?? 'Thủ công'),
         ];
 
@@ -318,45 +341,73 @@ class PurchaseOrderProcessPresenter
             $step2 = [
                 'key' => 'submitted',
                 'label' => 'Gửi phê duyệt',
+                'owner_role' => 'Người lập đơn',
                 'state' => 'skipped',
                 'actor_name' => null,
                 'timestamp' => null,
+                'duration_text' => null,
+                'sla_warning' => false,
                 'summary' => 'Bỏ qua (Bếp nhập trực tiếp)',
             ];
         } elseif (in_array($status, [PurchaseOrderStatus::PENDING_APPROVAL, PurchaseOrderStatus::APPROVED, PurchaseOrderStatus::RECEIVED], true)) {
+            $step2Timestamp = $submittedEvent['timestamp'] ?? $approvalRequest?->created_at?->toIso8601String();
             $step2 = [
                 'key' => 'submitted',
                 'label' => 'Gửi phê duyệt',
+                'owner_role' => 'Người lập đơn',
                 'state' => 'done',
                 'actor_name' => $submittedEvent['actor_name'] ?? $this->resolveUserName($approvalRequest?->requester) ?? $this->resolveUserName($po->creator),
-                'timestamp' => $submittedEvent['timestamp'] ?? $approvalRequest?->created_at?->toIso8601String(),
-                'summary' => 'Đã gửi trình duyệt',
+                'timestamp' => $step2Timestamp,
+                'duration_text' => $this->formatElapsedBetween($step1Timestamp, $step2Timestamp, false),
+                'sla_warning' => false,
+                'summary' => 'Đã gửi trình duyệt' . $roundSuffix,
             ];
-        } elseif ($status === PurchaseOrderStatus::DRAFT && ($submittedEvent !== null || $rejectedEvent !== null)) {
+        } elseif ($status === PurchaseOrderStatus::DRAFT && ($rejectedEvent !== null || $approvalRequest?->status === ApprovalStatus::REJECTED)) {
             $step2 = [
                 'key' => 'submitted',
                 'label' => 'Gửi phê duyệt',
-                'state' => 'done',
+                'owner_role' => 'Người lập đơn',
+                'state' => 'returned',
                 'actor_name' => $submittedEvent['actor_name'] ?? $this->resolveUserName($approvalRequest?->requester),
                 'timestamp' => $submittedEvent['timestamp'] ?? $approvalRequest?->created_at?->toIso8601String(),
-                'summary' => 'Đã gửi (đang chờ gửi lại)',
+                'duration_text' => null,
+                'sla_warning' => false,
+                'summary' => 'Bị trả lại – cần chỉnh sửa & gửi lại',
+            ];
+        } elseif ($status === PurchaseOrderStatus::DRAFT && $submittedEvent !== null) {
+            $step2 = [
+                'key' => 'submitted',
+                'label' => 'Gửi phê duyệt',
+                'owner_role' => 'Người lập đơn',
+                'state' => 'returned',
+                'actor_name' => $submittedEvent['actor_name'] ?? $this->resolveUserName($approvalRequest?->requester),
+                'timestamp' => $submittedEvent['timestamp'] ?? $approvalRequest?->created_at?->toIso8601String(),
+                'duration_text' => null,
+                'sla_warning' => false,
+                'summary' => 'Đang chờ gửi lại phê duyệt',
             ];
         } elseif ($status === PurchaseOrderStatus::CANCELLED) {
             $step2 = [
                 'key' => 'submitted',
                 'label' => 'Gửi phê duyệt',
+                'owner_role' => 'Người lập đơn',
                 'state' => $submittedEvent !== null ? 'done' : 'cancelled',
                 'actor_name' => $submittedEvent['actor_name'] ?? null,
                 'timestamp' => $submittedEvent['timestamp'] ?? null,
+                'duration_text' => null,
+                'sla_warning' => false,
                 'summary' => $submittedEvent !== null ? 'Đã gửi duyệt trước khi hủy' : 'Chưa gửi duyệt',
             ];
         } else {
             $step2 = [
                 'key' => 'submitted',
                 'label' => 'Gửi phê duyệt',
+                'owner_role' => 'Người lập đơn',
                 'state' => 'current',
                 'actor_name' => null,
                 'timestamp' => null,
+                'duration_text' => $this->formatElapsedBetween($step1Timestamp, null, true),
+                'sla_warning' => $this->exceedsSla($step1Timestamp),
                 'summary' => 'Đang ở bản nháp, chờ gửi duyệt',
             ];
         }
@@ -366,98 +417,267 @@ class PurchaseOrderProcessPresenter
             $step3 = [
                 'key' => 'approved',
                 'label' => 'Phê duyệt',
+                'owner_role' => 'Quản lý chi nhánh / Admin',
                 'state' => 'done',
                 'actor_name' => $this->resolveUserName($po->approver) ?? $this->resolveUserName($po->creator),
                 'timestamp' => $po->approved_at?->toIso8601String() ?? $po->created_at?->toIso8601String(),
+                'duration_text' => null,
+                'sla_warning' => false,
                 'summary' => 'Tự động xác nhận từ Bếp',
             ];
         } elseif (in_array($status, [PurchaseOrderStatus::APPROVED, PurchaseOrderStatus::RECEIVED], true)) {
+            $step3Timestamp = $approvedEvent['timestamp'] ?? $po->approved_at?->toIso8601String();
             $step3 = [
                 'key' => 'approved',
                 'label' => 'Phê duyệt',
+                'owner_role' => 'Quản lý chi nhánh / Admin',
                 'state' => 'done',
                 'actor_name' => $approvedEvent['actor_name'] ?? $this->resolveUserName($po->approver),
-                'timestamp' => $approvedEvent['timestamp'] ?? $po->approved_at?->toIso8601String(),
+                'timestamp' => $step3Timestamp,
+                'duration_text' => $this->formatElapsedBetween($step2['timestamp'] ?? $step1Timestamp, $step3Timestamp, false),
+                'sla_warning' => false,
                 'summary' => $approvedEvent['note'] ?? $approvalRequest?->note ?? 'Đã phê duyệt',
             ];
         } elseif ($status === PurchaseOrderStatus::PENDING_APPROVAL) {
+            $waitFrom = $step2['timestamp'] ?? $step1Timestamp;
+            $isOverSla = $this->exceedsSla($waitFrom);
             $step3 = [
                 'key' => 'approved',
                 'label' => 'Phê duyệt',
+                'owner_role' => 'Quản lý chi nhánh / Admin',
                 'state' => 'current',
                 'actor_name' => null,
                 'timestamp' => null,
-                'summary' => 'Đang chờ quản lý phê duyệt',
+                'duration_text' => $this->formatElapsedBetween($waitFrom, null, true),
+                'sla_warning' => $isOverSla,
+                'summary' => $isOverSla ? 'Quá SLA 24h – cần duyệt ngay' : 'Đang chờ quản lý phê duyệt',
             ];
         } elseif ($status === PurchaseOrderStatus::DRAFT && ($rejectedEvent !== null || $approvalRequest?->status === ApprovalStatus::REJECTED)) {
             $step3 = [
                 'key' => 'approved',
                 'label' => 'Phê duyệt',
+                'owner_role' => 'Quản lý chi nhánh / Admin',
                 'state' => 'rejected',
                 'actor_name' => $rejectedEvent['actor_name'] ?? $this->resolveUserName($approvalRequest?->decider),
                 'timestamp' => $rejectedEvent['timestamp'] ?? $approvalRequest?->decided_at?->toIso8601String(),
+                'duration_text' => null,
+                'sla_warning' => false,
                 'summary' => $rejectedEvent['note'] ?? $approvalRequest?->note ?? 'Bị từ chối / Trả lại sửa',
             ];
         } elseif ($status === PurchaseOrderStatus::CANCELLED) {
             $step3 = [
                 'key' => 'approved',
                 'label' => 'Phê duyệt',
+                'owner_role' => 'Quản lý chi nhánh / Admin',
                 'state' => 'cancelled',
                 'actor_name' => $cancelledEvent['actor_name'] ?? null,
                 'timestamp' => $cancelledEvent['timestamp'] ?? null,
+                'duration_text' => null,
+                'sla_warning' => false,
                 'summary' => $cancelledEvent['note'] ?? 'Đơn đã bị hủy',
             ];
         } else {
             $step3 = [
                 'key' => 'approved',
                 'label' => 'Phê duyệt',
+                'owner_role' => 'Quản lý chi nhánh / Admin',
                 'state' => 'pending',
                 'actor_name' => null,
                 'timestamp' => null,
+                'duration_text' => null,
+                'sla_warning' => false,
                 'summary' => 'Chờ bước gửi duyệt',
             ];
         }
 
-        // Step 4: Nhập kho
+        // Step 4: Kiểm nhận & Nhập kho (kèm đánh giá QC theo ngưỡng)
         if ($status === PurchaseOrderStatus::RECEIVED) {
+            $step4Timestamp = $receivedEvent['timestamp'] ?? $po->received_at?->toIso8601String() ?? $po->created_at?->toIso8601String();
+            $qcRequired = (bool) ($qcAlert['required'] ?? false);
             $step4 = [
                 'key' => 'received',
                 'label' => 'Kiểm nhận & Nhập kho',
+                'owner_role' => 'Thủ kho / QC',
                 'state' => 'done',
                 'actor_name' => $receivedEvent['actor_name'] ?? $this->resolveUserName($po->receiver) ?? $this->resolveUserName($po->creator),
-                'timestamp' => $receivedEvent['timestamp'] ?? $po->received_at?->toIso8601String() ?? $po->created_at?->toIso8601String(),
-                'summary' => 'Đã ghi sổ cái & tạo lô hàng',
+                'timestamp' => $step4Timestamp,
+                'duration_text' => $isKitchenCheckin ? null : $this->formatElapsedBetween($step3['timestamp'] ?? null, $step4Timestamp, false),
+                'sla_warning' => $qcRequired,
+                'summary' => $qcRequired ? 'Đã nhập kho (Có cảnh báo QC)' : 'Đạt chuẩn QC – đã ghi sổ cái & tạo lô',
             ];
         } elseif ($status === PurchaseOrderStatus::APPROVED) {
+            $waitFrom = $step3['timestamp'] ?? null;
+            $isOverSla = $this->exceedsSla($waitFrom);
             $step4 = [
                 'key' => 'received',
                 'label' => 'Kiểm nhận & Nhập kho',
+                'owner_role' => 'Thủ kho / QC',
                 'state' => 'current',
                 'actor_name' => null,
                 'timestamp' => null,
-                'summary' => 'Chờ thủ kho xác nhận nhận hàng',
+                'duration_text' => $this->formatElapsedBetween($waitFrom, null, true),
+                'sla_warning' => $isOverSla,
+                'summary' => $isOverSla ? 'Quá 24h chưa nhập kho' : 'Chờ thủ kho kiểm nhận & nhập kho',
             ];
         } elseif ($status === PurchaseOrderStatus::CANCELLED) {
             $step4 = [
                 'key' => 'received',
                 'label' => 'Kiểm nhận & Nhập kho',
+                'owner_role' => 'Thủ kho / QC',
                 'state' => 'cancelled',
                 'actor_name' => null,
                 'timestamp' => null,
+                'duration_text' => null,
+                'sla_warning' => false,
                 'summary' => 'Không thực hiện (đơn đã hủy)',
             ];
         } else {
             $step4 = [
                 'key' => 'received',
                 'label' => 'Kiểm nhận & Nhập kho',
+                'owner_role' => 'Thủ kho / QC',
                 'state' => 'pending',
                 'actor_name' => null,
                 'timestamp' => null,
+                'duration_text' => null,
+                'sla_warning' => false,
                 'summary' => 'Chờ lệnh được phê duyệt',
             ];
         }
 
         return [$step1, $step2, $step3, $step4];
+    }
+
+    /**
+     * Đếm số vòng trình duyệt của lệnh nhập.
+     *
+     * @param array<int, array<string, mixed>> $timeline
+     */
+    private function resolveApprovalRound(array $timeline, PurchaseOrder $po, $approvalRequest): int
+    {
+        $submitCount = 0;
+        foreach ($timeline as $event) {
+            if (($event['action'] ?? null) === 'purchase_order_submitted') {
+                $submitCount++;
+            }
+        }
+
+        if ($submitCount > 0) {
+            return $submitCount;
+        }
+
+        if ($approvalRequest !== null || in_array($po->status, [PurchaseOrderStatus::PENDING_APPROVAL, PurchaseOrderStatus::APPROVED, PurchaseOrderStatus::RECEIVED], true)) {
+            return 1;
+        }
+
+        return 0;
+    }
+
+    /**
+     * Đánh giá cảnh báo QC theo ngưỡng (Conditional QC):
+     * Chỉ gắn cờ cần kiểm tra/giải trình khi có chênh lệch SL đặt/nhận hoặc hao hụt > ngưỡng 5%.
+     *
+     * @return array{required: bool, level: string, threshold_percent: float, reasons: array<int, string>}
+     */
+    private function buildQcAlert(PurchaseOrder $po): array
+    {
+        if ($po->status !== PurchaseOrderStatus::RECEIVED || ! $po->relationLoaded('items')) {
+            return [
+                'required' => false,
+                'level' => 'none',
+                'threshold_percent' => self::HIGH_LOSS_RATE_THRESHOLD,
+                'reasons' => [],
+            ];
+        }
+
+        $reasons = [];
+        $level = 'ok';
+
+        foreach ($po->items as $item) {
+            $name = $item->ingredient?->name ?? "NL #{$item->ingredient_id}";
+            $ordered = (float) $item->quantity;
+            $received = (float) $item->received_qty;
+            $lossQty = (float) ($item->loss_qty ?? 0);
+            $lossRate = (float) ($item->loss_rate ?? ($received > 0 ? round(($lossQty / $received) * 100, 2) : 0.0));
+
+            if (abs($received - $ordered) > 0.0001) {
+                $diff = $received - $ordered;
+                $diffText = $diff < 0 ? 'thiếu ' . $this->formatQty($diff * -1) : 'dư ' . $this->formatQty($diff);
+                $reasons[] = "{$name}: giao {$diffText} so với SL đặt";
+                if ($level === 'ok') {
+                    $level = 'warning';
+                }
+            }
+
+            if ($lossRate > self::HIGH_LOSS_RATE_THRESHOLD) {
+                $reasons[] = "{$name}: hao hụt {$lossRate}% (vượt ngưỡng " . self::HIGH_LOSS_RATE_THRESHOLD . '%)';
+                $level = 'critical';
+            }
+        }
+
+        return [
+            'required' => $reasons !== [],
+            'level' => $level,
+            'threshold_percent' => self::HIGH_LOSS_RATE_THRESHOLD,
+            'reasons' => $reasons,
+        ];
+    }
+
+    private function formatElapsedBetween(?string $startIso, ?string $endIso, bool $isWaiting): ?string
+    {
+        if ($startIso === null) {
+            return null;
+        }
+
+        try {
+            $start = Carbon::parse($startIso);
+            $end = $endIso !== null ? Carbon::parse($endIso) : now();
+            $minutes = max(0, (int) $start->diffInMinutes($end));
+        } catch (\Throwable) {
+            return null;
+        }
+
+        $prefix = $isWaiting ? 'Đã chờ' : 'Xử lý trong';
+
+        if ($minutes < 1) {
+            return $isWaiting ? 'Vừa chuyển bước' : 'Dưới 1 phút';
+        }
+        if ($minutes < 60) {
+            return "{$prefix} {$minutes} phút";
+        }
+
+        $hours = intdiv($minutes, 60);
+        $remMinutes = $minutes % 60;
+        if ($hours < 24) {
+            return $remMinutes > 0
+                ? "{$prefix} {$hours} giờ {$remMinutes} phút"
+                : "{$prefix} {$hours} giờ";
+        }
+
+        $days = intdiv($hours, 24);
+        $remHours = $hours % 24;
+
+        return $remHours > 0
+            ? "{$prefix} {$days} ngày {$remHours} giờ"
+            : "{$prefix} {$days} ngày";
+    }
+
+    private function exceedsSla(?string $startIso): bool
+    {
+        if ($startIso === null) {
+            return false;
+        }
+
+        try {
+            return Carbon::parse($startIso)->diffInHours(now()) >= self::SLA_HOURS_WARNING;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function formatQty(float $qty): string
+    {
+        return rtrim(rtrim(number_format($qty, 3, ',', '.'), '0'), ',');
     }
 
     /**
