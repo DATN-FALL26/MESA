@@ -116,8 +116,16 @@ class PurchaseOrderController extends Controller
      */
     public function reject(Request $request, PurchaseOrder $purchaseOrder): PurchaseOrderResource
     {
+        $validated = $request->validate([
+            'note' => ['required', 'string', 'min:5', 'max:500'],
+        ], [
+            'note.required' => 'Vui lòng nhập lý do từ chối / yêu cầu chỉnh sửa.',
+            'note.min' => 'Lý do từ chối phải có ít nhất 5 ký tự.',
+            'note.max' => 'Lý do từ chối không được vượt quá 500 ký tự.',
+        ]);
+
         $deciderId = (int) $request->user()->getKey();
-        $note = $request->input('note');
+        $note = trim($validated['note']);
 
         $updated = $this->poService->reject($purchaseOrder, $deciderId, $note);
         $detailed = $this->poRepository->findByIdWithItems($updated->id) ?? $updated;
@@ -130,8 +138,16 @@ class PurchaseOrderController extends Controller
      */
     public function cancel(Request $request, PurchaseOrder $purchaseOrder): PurchaseOrderResource
     {
+        $validated = $request->validate([
+            'note' => ['required', 'string', 'min:5', 'max:500'],
+        ], [
+            'note.required' => 'Vui lòng nhập lý do hủy đơn nhập hàng.',
+            'note.min' => 'Lý do hủy phải có ít nhất 5 ký tự.',
+            'note.max' => 'Lý do hủy không được vượt quá 500 ký tự.',
+        ]);
+
         $userId = (int) $request->user()->getKey();
-        $note = $request->input('note');
+        $note = trim($validated['note']);
 
         $updated = $this->poService->cancel($purchaseOrder, $userId, $note);
         $detailed = $this->poRepository->findByIdWithItems($updated->id) ?? $updated;

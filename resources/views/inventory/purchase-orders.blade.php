@@ -303,13 +303,17 @@
             <div class="p-6 space-y-5 overflow-y-auto flex-1">
                 <!-- TIẾN TRÌNH DUYỆT NHẬP HÀNG (4 BƯỚC) -->
                 <div class="bg-slate-50/80 border border-slate-200 rounded-xl p-4">
-                    <div class="flex items-center justify-between mb-3">
-                        <h4 class="text-xs font-bold text-slate-800 uppercase tracking-wider">Tiến trình duyệt nhập hàng</h4>
+                    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <h4 class="text-xs font-bold text-slate-800 uppercase tracking-wider">Tiến trình duyệt nhập hàng</h4>
+                            <span id="detail-po-round-badge" class="hidden px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200"></span>
+                        </div>
                         <span id="detail-po-process-summary" class="text-[11px] font-medium text-slate-500"></span>
                     </div>
                     <div id="detail-po-process-steps" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                         <!-- Render 4 bước tiến trình -->
                     </div>
+                    <div id="detail-po-qc-banner" class="hidden mt-3"></div>
                 </div>
 
                 <!-- THÔNG TIN CHUNG -->
@@ -474,15 +478,58 @@
         </div>
     </div>
 
+    <!-- MODAL 4: XÁC NHẬN HÀNH ĐỘNG DUYỆT / TỪ CHỐI / HỦY / GỬI DUYỆT -->
+    <div id="modal-po-action-confirm" class="fixed inset-0 z-[60] hidden overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4" onclick="if (event.target === this) closePoActionModal()">
+        <div class="bg-white w-full max-w-md rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+            <div class="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-slate-50/80">
+                <div>
+                    <h3 id="po-action-modal-title" class="text-sm font-bold text-slate-900">Xác nhận thao tác</h3>
+                    <p id="po-action-modal-subtitle" class="text-[11px] text-slate-500 mt-0.5"></p>
+                </div>
+                <button type="button" onclick="closePoActionModal()" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
+                    </svg>
+                </button>
+            </div>
+            <form id="form-po-action-confirm" onsubmit="handlePoActionConfirmSubmit(event)" class="p-5 space-y-3">
+                <p id="po-action-modal-desc" class="text-xs text-slate-600 leading-relaxed"></p>
+                <div id="po-action-note-group" class="hidden">
+                    <label for="po-action-note-input" class="block text-xs font-semibold text-slate-700 mb-1">
+                        <span id="po-action-note-label">Ghi chú / Lý do</span>
+                        <span id="po-action-note-required" class="hidden text-rose-600">*</span>
+                    </label>
+                    <textarea id="po-action-note-input" rows="3" maxlength="500" placeholder="Nhập lý do chi tiết (tối thiểu 5 ký tự)..." class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"></textarea>
+                    <p id="po-action-note-error" class="hidden text-[11px] text-rose-600 mt-1 font-medium"></p>
+                </div>
+                <div class="flex items-center justify-end gap-2 pt-2">
+                    <button type="button" onclick="closePoActionModal()" class="px-3.5 py-2 border border-slate-300 bg-white rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50">Đóng</button>
+                    <button type="submit" id="po-action-confirm-btn" class="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 shadow-2xs">Xác nhận</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <!-- JAVASCRIPT APP LOGIC -->
+    @php
+        $poAuth = [
+            'userId' => auth()->id(),
+            'isAdmin' => auth()->user()?->hasRole(\App\Helpers\ConstantHelper::ROLE_ADMIN) ?? false,
+            'canCreate' => auth()->user()?->hasPermission(\App\Helpers\ConstantHelper::PERM_PURCHASE_CREATE) ?? false,
+            'canApprove' => auth()->user()?->hasPermission(\App\Helpers\ConstantHelper::PERM_INVENTORY_APPROVE) ?? false,
+            'canReceive' => auth()->user()?->hasPermission(\App\Helpers\ConstantHelper::PERM_INVENTORY_RECEIVE_ISSUE) ?? false,
+        ];
+    @endphp
     <script>
         let currentPoPage = 1;
         let activeIngredientsList = [];
         let activeSuppliersList = [];
         let currentViewingPo = null;
+        let pendingPoAction = null;
 
         const serverBranches = @json($branches ?? []);
         const serverWarehouses = @json($warehouses ?? []);
+        const PO_AUTH = @json($poAuth);
 
         function onFilterBranchChange() {
             const branchId = document.getElementById('filter-po-branch').value;
@@ -605,6 +652,37 @@
             }
         }
 
+        function isSelfCreatedPo(po) {
+            return PO_AUTH.userId !== null && po.created_by !== undefined && Number(po.created_by) === Number(PO_AUTH.userId);
+        }
+
+        function canUserApprovePo(po) {
+            if (!PO_AUTH.canApprove) return false;
+            if (PO_AUTH.isAdmin) return true;
+            return !isSelfCreatedPo(po);
+        }
+
+        function getMiniProgressHtml(status) {
+            const stepsMap = {
+                draft: 1,
+                pending_approval: 2,
+                approved: 3,
+                received: 4,
+                cancelled: 0,
+            };
+            const done = stepsMap[status] ?? 0;
+            if (status === 'cancelled') {
+                return `<div class="mt-1 text-[10px] text-rose-500 font-medium">Đã dừng quy trình</div>`;
+            }
+            const dots = [1, 2, 3, 4].map(i => {
+                const cls = i <= done
+                    ? (done === 4 ? 'bg-emerald-500' : 'bg-indigo-500')
+                    : 'bg-slate-200';
+                return `<span class="w-3 h-1 rounded-full ${cls}"></span>`;
+            }).join('');
+            return `<div class="flex items-center gap-1 mt-1.5" title="Tiến độ ${done}/4 bước">${dots}<span class="text-[10px] text-slate-400 font-medium ml-0.5">${done}/4</span></div>`;
+        }
+
         function renderPoTable(orders) {
             const tbody = document.getElementById('po-table-body');
             if (orders.length === 0) {
@@ -619,7 +697,7 @@
             }
 
             tbody.innerHTML = orders.map(po => {
-                const statusBadge = getStatusBadge(po.status, po.status_label);
+                const statusBadge = getStatusBadge(po.status, po.status_label) + getMiniProgressHtml(po.status);
                 const returnedBadge = (po.status === 'draft' && po.approval_status === 'rejected')
                     ? `<div class="mt-1"><span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">Bị trả lại</span></div>`
                     : '';
@@ -632,25 +710,35 @@
                     </button>
                 `;
 
-                if (po.status === 'draft') {
+                if (po.status === 'draft' && PO_AUTH.canCreate) {
                     actionButtons += `
-                        <button onclick="submitPo(${po.id})" class="px-2.5 py-1 text-indigo-600 hover:text-indigo-800 font-semibold hover:bg-indigo-50 rounded-md transition-colors" title="Gửi duyệt">
+                        <button onclick="submitPo(${po.id}, false, '${escapeHtml(po.po_no)}')" class="px-2.5 py-1 text-indigo-600 hover:text-indigo-800 font-semibold hover:bg-indigo-50 rounded-md transition-colors" title="Gửi duyệt">
                             Gửi duyệt
                         </button>
-                        <button onclick="cancelPo(${po.id})" class="px-2 py-1 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-md transition-colors" title="Hủy đơn">
+                        <button onclick="cancelPo(${po.id}, false, '${escapeHtml(po.po_no)}')" class="px-2 py-1 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-md transition-colors" title="Hủy đơn">
                             Hủy
                         </button>
                     `;
-                } else if (po.status === 'pending_approval') {
+                } else if (po.status === 'pending_approval' && PO_AUTH.canApprove) {
+                    if (canUserApprovePo(po)) {
+                        actionButtons += `
+                            <button onclick="approvePo(${po.id}, null, false, '${escapeHtml(po.po_no)}')" class="px-2.5 py-1 text-emerald-600 hover:text-emerald-800 font-semibold hover:bg-emerald-50 rounded-md transition-colors" title="Phê duyệt">
+                                Duyệt
+                            </button>
+                        `;
+                    } else {
+                        actionButtons += `
+                            <button type="button" disabled class="px-2.5 py-1 text-slate-400 bg-slate-100 rounded-md cursor-not-allowed text-[11px]" title="Không thể tự duyệt đơn do chính mình lập (nguyên tắc Maker–Checker)">
+                                Chờ cấp khác
+                            </button>
+                        `;
+                    }
                     actionButtons += `
-                        <button onclick="approvePo(${po.id})" class="px-2.5 py-1 text-emerald-600 hover:text-emerald-800 font-semibold hover:bg-emerald-50 rounded-md transition-colors" title="Phê duyệt">
-                            Duyệt
-                        </button>
-                        <button onclick="rejectPo(${po.id})" class="px-2 py-1 text-amber-600 hover:text-amber-800 hover:bg-amber-50 rounded-md transition-colors" title="Từ chối">
+                        <button onclick="rejectPo(${po.id}, null, false, '${escapeHtml(po.po_no)}')" class="px-2.5 py-1 text-amber-600 hover:text-amber-800 hover:bg-amber-50 rounded-md transition-colors" title="Từ chối / Trả lại sửa">
                             Trả lại
                         </button>
                     `;
-                } else if (po.status === 'approved') {
+                } else if (po.status === 'approved' && PO_AUTH.canReceive) {
                     actionButtons += `
                         <button onclick="openReceivePoModal(${po.id})" class="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-md shadow-2xs transition-colors" title="Nhập hàng về kho">
                             Nhận hàng
@@ -965,12 +1053,25 @@
             const steps = po.process_steps || [];
             const container = document.getElementById('detail-po-process-steps');
             const summaryEl = document.getElementById('detail-po-process-summary');
+            const roundBadge = document.getElementById('detail-po-round-badge');
+            const qcBanner = document.getElementById('detail-po-qc-banner');
 
             const doneCount = steps.filter(s => s.state === 'done' || s.state === 'skipped').length;
             summaryEl.textContent = steps.length > 0 ? `Hoàn tất ${doneCount}/${steps.length} giai đoạn` : '';
 
+            if (roundBadge) {
+                const round = Number(po.approval_round || 0);
+                if (round > 1) {
+                    roundBadge.textContent = `Vòng duyệt ${round}`;
+                    roundBadge.classList.remove('hidden');
+                } else {
+                    roundBadge.classList.add('hidden');
+                }
+            }
+
             if (steps.length === 0) {
                 container.innerHTML = `<div class="col-span-full text-xs text-slate-400 italic">Chưa có dữ liệu tiến trình.</div>`;
+                if (qcBanner) qcBanner.classList.add('hidden');
                 return;
             }
 
@@ -986,6 +1087,12 @@
                     iconWrap: 'bg-amber-500 text-white animate-pulse',
                     icon: `<svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2.2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" /></svg>`,
                     title: 'text-amber-950',
+                },
+                returned: {
+                    card: 'bg-orange-50/80 border-orange-300 ring-1 ring-orange-200',
+                    iconWrap: 'bg-orange-500 text-white',
+                    icon: `<svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2.2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182" /></svg>`,
+                    title: 'text-orange-950',
                 },
                 rejected: {
                     card: 'bg-rose-50/80 border-rose-300',
@@ -1006,7 +1113,7 @@
                     title: 'text-slate-600',
                 },
                 pending: {
-                    card: 'bg-white border-slate-200 opacity-75',
+                    card: 'bg-white border-slate-200 opacity-80',
                     iconWrap: 'bg-slate-200 text-slate-500',
                     icon: `<span class="w-2 h-2 rounded-full bg-slate-400"></span>`,
                     title: 'text-slate-600',
@@ -1015,6 +1122,12 @@
 
             container.innerHTML = steps.map((step, idx) => {
                 const cfg = stateConfig[step.state] || stateConfig.pending;
+                const roleBadge = step.owner_role
+                    ? `<div class="mt-2"><span class="inline-flex items-center px-1.5 py-0.5 rounded bg-white/80 border border-slate-200 text-[10px] font-medium text-slate-600">Vai trò: ${escapeHtml(step.owner_role)}</span></div>`
+                    : '';
+                const durationBadge = step.duration_text
+                    ? `<div class="mt-1.5 text-[10px] font-semibold ${step.sla_warning ? 'text-rose-600' : 'text-slate-500'}">${step.sla_warning ? '⚠ ' : '⏱ '}${escapeHtml(step.duration_text)}</div>`
+                    : '';
                 const actorLine = step.actor_name ? `<div class="text-[11px] font-medium text-slate-700 mt-1.5 truncate" title="${escapeHtml(step.actor_name)}">${escapeHtml(step.actor_name)}</div>` : '';
                 const timeLine = step.timestamp ? `<div class="text-[10px] text-slate-400">${formatDate(step.timestamp)}</div>` : '';
 
@@ -1030,15 +1143,47 @@
                                     <div class="text-xs font-bold ${cfg.title} truncate">${escapeHtml(step.label)}</div>
                                 </div>
                             </div>
+                            ${roleBadge}
                             <p class="text-[11px] text-slate-600 mt-2 leading-relaxed">${escapeHtml(step.summary || '')}</p>
                         </div>
                         <div class="pt-1">
+                            ${durationBadge}
                             ${actorLine}
                             ${timeLine}
                         </div>
                     </div>
                 `;
             }).join('');
+
+            if (qcBanner) {
+                const qc = po.qc_alert || null;
+                if (po.status === 'received' && qc && qc.level !== 'none') {
+                    if (qc.required) {
+                        const isCritical = qc.level === 'critical';
+                        const wrapCls = isCritical
+                            ? 'bg-rose-50 border-rose-200 text-rose-900'
+                            : 'bg-amber-50 border-amber-200 text-amber-900';
+                        const reasonsList = (qc.reasons || []).map(r => `<li>${escapeHtml(r)}</li>`).join('');
+                        qcBanner.innerHTML = `
+                            <div class="rounded-lg border px-3 py-2 text-xs ${wrapCls}">
+                                <div class="font-bold">Cảnh báo QC theo ngưỡng (ngưỡng hao hụt ${qc.threshold_percent || 5}%):</div>
+                                <ul class="list-disc list-inside mt-1 space-y-0.5 text-[11px]">${reasonsList}</ul>
+                            </div>
+                        `;
+                    } else {
+                        qcBanner.innerHTML = `
+                            <div class="rounded-lg border px-3 py-2 text-xs bg-emerald-50 border-emerald-200 text-emerald-800 flex items-center gap-2">
+                                <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" /></svg>
+                                <span><strong>Đạt chuẩn QC:</strong> Giao đủ số lượng đặt và tỷ lệ hao hụt nằm trong ngưỡng cho phép (&le; ${qc.threshold_percent || 5}%).</span>
+                            </div>
+                        `;
+                    }
+                    qcBanner.classList.remove('hidden');
+                } else {
+                    qcBanner.innerHTML = '';
+                    qcBanner.classList.add('hidden');
+                }
+            }
         }
 
         function renderDetailNotes(po) {
@@ -1276,26 +1421,42 @@
 
         function renderDetailActions(po) {
             const container = document.getElementById('detail-po-actions');
+            const poNo = escapeHtml(po.po_no || '');
+            const buttons = [];
+
             if (po.status === 'draft') {
-                container.innerHTML = `
-                    <button type="button" onclick="submitPo(${po.id}, true)" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold shadow-2xs">Gửi phê duyệt</button>
-                    <button type="button" onclick="cancelPo(${po.id}, true)" class="px-3.5 py-2 border border-rose-300 text-rose-700 hover:bg-rose-50 rounded-lg text-xs font-semibold">Hủy đơn</button>
-                `;
+                if (PO_AUTH.canCreate) {
+                    buttons.push(`<button type="button" onclick="submitPo(${po.id}, true, '${poNo}')" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold shadow-2xs">Gửi phê duyệt</button>`);
+                    buttons.push(`<button type="button" onclick="cancelPo(${po.id}, true, '${poNo}')" class="px-3.5 py-2 border border-rose-300 text-rose-700 hover:bg-rose-50 rounded-lg text-xs font-semibold">Hủy đơn</button>`);
+                } else {
+                    buttons.push(`<span class="text-xs text-slate-400 italic">Bạn chỉ có quyền xem đơn nháp này.</span>`);
+                }
             } else if (po.status === 'pending_approval') {
-                container.innerHTML = `
-                    <input type="text" id="detail-approval-note" placeholder="Ghi chú duyệt hoặc lý do từ chối..." class="w-56 sm:w-64 px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-indigo-600">
-                    <button type="button" onclick="approvePoFromDetail(${po.id})" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-2xs">Phê duyệt</button>
-                    <button type="button" onclick="rejectPoFromDetail(${po.id})" class="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-semibold shadow-2xs">Trả lại sửa</button>
-                    <button type="button" onclick="cancelPo(${po.id}, true)" class="px-3 py-2 border border-rose-300 text-rose-700 hover:bg-rose-50 rounded-lg text-xs font-semibold">Hủy</button>
-                `;
+                if (PO_AUTH.canApprove) {
+                    buttons.push(`<input type="text" id="detail-approval-note" placeholder="Ghi chú duyệt hoặc lý do từ chối..." class="w-56 sm:w-64 px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-indigo-600">`);
+                    if (canUserApprovePo(po)) {
+                        buttons.push(`<button type="button" onclick="approvePoFromDetail(${po.id})" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-2xs">Phê duyệt</button>`);
+                    } else {
+                        buttons.push(`<button type="button" disabled class="px-3.5 py-2 bg-slate-200 text-slate-500 rounded-lg text-xs font-semibold cursor-not-allowed" title="Nguyên tắc Maker–Checker: người lập đơn không tự duyệt đơn mình">Chờ quản lý khác duyệt</button>`);
+                    }
+                    buttons.push(`<button type="button" onclick="rejectPoFromDetail(${po.id})" class="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-semibold shadow-2xs">Trả lại sửa</button>`);
+                }
+                if (PO_AUTH.canCreate) {
+                    buttons.push(`<button type="button" onclick="cancelPo(${po.id}, true, '${poNo}')" class="px-3 py-2 border border-rose-300 text-rose-700 hover:bg-rose-50 rounded-lg text-xs font-semibold">Hủy</button>`);
+                }
+                if (!PO_AUTH.canApprove && !PO_AUTH.canCreate) {
+                    buttons.push(`<span class="text-xs text-slate-400 italic">Đang chờ Quản lý chi nhánh / Admin phê duyệt.</span>`);
+                }
             } else if (po.status === 'approved') {
-                container.innerHTML = `
-                    <button type="button" onclick="openReceivePoModal(${po.id})" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-2xs">Kiểm nhận &amp; Nhập kho</button>
-                    <button type="button" onclick="cancelPo(${po.id}, true)" class="px-3 py-2 border border-rose-300 text-rose-700 hover:bg-rose-50 rounded-lg text-xs font-semibold">Hủy đơn</button>
-                `;
-            } else {
-                container.innerHTML = '';
+                if (PO_AUTH.canReceive) {
+                    buttons.push(`<button type="button" onclick="openReceivePoModal(${po.id})" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-2xs">Kiểm nhận &amp; Nhập kho</button>`);
+                }
+                if (PO_AUTH.canCreate) {
+                    buttons.push(`<button type="button" onclick="cancelPo(${po.id}, true, '${poNo}')" class="px-3 py-2 border border-rose-300 text-rose-700 hover:bg-rose-50 rounded-lg text-xs font-semibold">Hủy đơn</button>`);
+                }
             }
+
+            container.innerHTML = buttons.join('');
         }
 
         function closeDetailPoModal() {
@@ -1308,53 +1469,157 @@
             return modal && !modal.classList.contains('hidden') && currentViewingPo && Number(currentViewingPo.id) === Number(id);
         }
 
-        // 5. CÁC HÀNH ĐỘNG DUYỆT / HỦY / GỬI DUYỆT
-        async function submitPo(id, fromDetail = false) {
-            if (!confirm('Bạn có chắc muốn gửi đơn hàng này đi phê duyệt?')) return;
+        // 5. MODAL & HÀNH ĐỘNG DUYỆT / HỦY / GỬI DUYỆT (THAY THẾ confirm()/prompt())
+        function openPoActionModal(config) {
+            pendingPoAction = config;
+            document.getElementById('po-action-modal-title').textContent = config.title;
+            document.getElementById('po-action-modal-subtitle').textContent = config.poNo ? `Đơn nhập hàng: ${config.poNo}` : '';
+            document.getElementById('po-action-modal-desc').textContent = config.desc || '';
+
+            const noteGroup = document.getElementById('po-action-note-group');
+            const noteInput = document.getElementById('po-action-note-input');
+            const noteLabel = document.getElementById('po-action-note-label');
+            const noteReq = document.getElementById('po-action-note-required');
+            const noteErr = document.getElementById('po-action-note-error');
+
+            noteErr.classList.add('hidden');
+            noteErr.textContent = '';
+            noteInput.value = config.initialNote || '';
+
+            if (config.showNote) {
+                noteGroup.classList.remove('hidden');
+                noteLabel.textContent = config.noteLabel || 'Ghi chú / Lý do';
+                noteInput.placeholder = config.notePlaceholder || 'Nhập lý do chi tiết...';
+                noteReq.classList.toggle('hidden', !config.requireNote);
+            } else {
+                noteGroup.classList.add('hidden');
+            }
+
+            const btn = document.getElementById('po-action-confirm-btn');
+            btn.textContent = config.confirmText || 'Xác nhận';
+            btn.disabled = false;
+            const toneMap = {
+                indigo: 'bg-indigo-600 hover:bg-indigo-700',
+                emerald: 'bg-emerald-600 hover:bg-emerald-700',
+                amber: 'bg-amber-500 hover:bg-amber-600',
+                rose: 'bg-rose-600 hover:bg-rose-700',
+            };
+            btn.className = `px-4 py-2 rounded-lg text-xs font-semibold text-white shadow-2xs ${toneMap[config.tone] || toneMap.indigo}`;
+
+            document.getElementById('modal-po-action-confirm').classList.remove('hidden');
+            if (config.showNote) {
+                setTimeout(() => noteInput.focus(), 50);
+            }
+        }
+
+        function closePoActionModal() {
+            document.getElementById('modal-po-action-confirm').classList.add('hidden');
+            pendingPoAction = null;
+        }
+
+        async function handlePoActionConfirmSubmit(event) {
+            event.preventDefault();
+            if (!pendingPoAction) return;
+
+            const noteInput = document.getElementById('po-action-note-input');
+            const noteErr = document.getElementById('po-action-note-error');
+            const note = pendingPoAction.showNote ? noteInput.value.trim() : null;
+
+            if (pendingPoAction.requireNote && (!note || note.length < 5)) {
+                noteErr.textContent = 'Vui lòng nhập lý do tối thiểu 5 ký tự.';
+                noteErr.classList.remove('hidden');
+                noteInput.focus();
+                return;
+            }
+
+            const action = pendingPoAction;
+            const btn = document.getElementById('po-action-confirm-btn');
+            btn.disabled = true;
+
             try {
-                const res = await fetch(`/api/v1/inventory/purchase-orders/${id}/submit`, {
+                await executePoActionRequest(action.url, action.id, action.fromDetail, action.showNote ? { note: note || null } : null, action.successMessage, action.toastType);
+                closePoActionModal();
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        async function executePoActionRequest(url, id, fromDetail, bodyPayload, successMessage, toastType = 'success') {
+            try {
+                const options = {
                     method: 'POST',
-                    headers: { 'X-CSRF-TOKEN': '{{ csrf_token() }}' }
-                });
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': '{{ csrf_token() }}',
+                    },
+                };
+                if (bodyPayload !== null) {
+                    options.headers['Content-Type'] = 'application/json';
+                    options.body = JSON.stringify(bodyPayload);
+                }
+
+                const res = await fetch(url, options);
                 const data = await res.json();
                 if (res.ok) {
-                    notifyToast('Đã gửi phê duyệt đơn hàng thành công', 'success');
+                    notifyToast(successMessage, toastType);
                     loadPurchaseOrders(currentPoPage);
                     if ((fromDetail || isDetailModalOpenFor(id)) && data.data) {
                         renderPoDetailModal(data.data);
                     }
                 } else {
-                    notifyToast(data.message || 'Không thể gửi duyệt', 'error');
+                    const firstErr = data?.errors ? Object.values(data.errors).flat()[0] : null;
+                    notifyToast(firstErr || data.message || 'Thao tác không thành công', 'error');
                 }
             } catch (e) {
                 notifyToast('Lỗi kết nối máy chủ', 'error');
             }
         }
 
-        async function approvePo(id, note = null, fromDetail = false) {
-            if (!fromDetail && !confirm('Xác nhận phê duyệt đơn đặt hàng này?')) return;
-            try {
-                const res = await fetch(`/api/v1/inventory/purchase-orders/${id}/approve`, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'X-CSRF-TOKEN': '{{ csrf_token() }}'
-                    },
-                    body: JSON.stringify({ note: note || null })
-                });
-                const data = await res.json();
-                if (res.ok) {
-                    notifyToast('Đã phê duyệt đơn hàng thành công!', 'success');
-                    loadPurchaseOrders(currentPoPage);
-                    if ((fromDetail || isDetailModalOpenFor(id)) && data.data) {
-                        renderPoDetailModal(data.data);
-                    }
-                } else {
-                    notifyToast(data.message || 'Không thể phê duyệt', 'error');
-                }
-            } catch (e) {
-                notifyToast('Lỗi kết nối máy chủ', 'error');
+        function submitPo(id, fromDetail = false, poNo = '') {
+            openPoActionModal({
+                id,
+                poNo: poNo || currentViewingPo?.po_no || `#${id}`,
+                fromDetail,
+                url: `/api/v1/inventory/purchase-orders/${id}/submit`,
+                title: 'Gửi đơn nhập hàng đi phê duyệt',
+                desc: 'Sau khi gửi, đơn sẽ chuyển sang trạng thái Chờ duyệt và thông tin sẽ tạm khóa chỉnh sửa cho tới khi quản lý xử lý.',
+                showNote: false,
+                requireNote: false,
+                confirmText: 'Gửi phê duyệt',
+                tone: 'indigo',
+                successMessage: 'Đã gửi phê duyệt đơn hàng thành công',
+                toastType: 'success',
+            });
+        }
+
+        function approvePo(id, note = null, fromDetail = false, poNo = '') {
+            if (fromDetail) {
+                executePoActionRequest(
+                    `/api/v1/inventory/purchase-orders/${id}/approve`,
+                    id,
+                    true,
+                    { note: note || null },
+                    'Đã phê duyệt đơn hàng thành công!',
+                    'success'
+                );
+                return;
             }
+            openPoActionModal({
+                id,
+                poNo: poNo || currentViewingPo?.po_no || `#${id}`,
+                fromDetail: false,
+                url: `/api/v1/inventory/purchase-orders/${id}/approve`,
+                title: 'Phê duyệt đơn nhập hàng',
+                desc: 'Xác nhận phê duyệt ngân sách để bộ phận kho có thể tiếp nhận và nhập kho hàng hóa.',
+                showNote: true,
+                requireNote: false,
+                noteLabel: 'Ghi chú phê duyệt (không bắt buộc)',
+                notePlaceholder: 'Ví dụ: Đã duyệt theo hạn mức tuần...',
+                confirmText: 'Xác nhận phê duyệt',
+                tone: 'emerald',
+                successMessage: 'Đã phê duyệt đơn hàng thành công!',
+                toastType: 'success',
+            });
         }
 
         function approvePoFromDetail(id) {
@@ -1363,36 +1628,39 @@
             approvePo(id, note || null, true);
         }
 
-        async function rejectPo(id, providedNote = null, fromDetail = false) {
-            const note = fromDetail ? providedNote : prompt('Nhập lý do từ chối / yêu cầu chỉnh sửa lại đơn:');
-            if (note === null) return;
-            if (fromDetail && !note) {
-                notifyToast('Vui lòng nhập lý do từ chối vào ô ghi chú trước khi trả lại đơn.', 'warning');
-                document.getElementById('detail-approval-note')?.focus();
+        function rejectPo(id, providedNote = null, fromDetail = false, poNo = '') {
+            if (fromDetail) {
+                if (!providedNote || providedNote.length < 5) {
+                    notifyToast('Vui lòng nhập lý do từ chối tối thiểu 5 ký tự vào ô ghi chú.', 'warning');
+                    document.getElementById('detail-approval-note')?.focus();
+                    return;
+                }
+                executePoActionRequest(
+                    `/api/v1/inventory/purchase-orders/${id}/reject`,
+                    id,
+                    true,
+                    { note: providedNote },
+                    'Đã từ chối đơn hàng và chuyển về bản nháp',
+                    'info'
+                );
                 return;
             }
-            try {
-                const res = await fetch(`/api/v1/inventory/purchase-orders/${id}/reject`, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'X-CSRF-TOKEN': '{{ csrf_token() }}'
-                    },
-                    body: JSON.stringify({ note: note })
-                });
-                const data = await res.json();
-                if (res.ok) {
-                    notifyToast('Đã từ chối đơn hàng và chuyển về bản nháp', 'info');
-                    loadPurchaseOrders(currentPoPage);
-                    if ((fromDetail || isDetailModalOpenFor(id)) && data.data) {
-                        renderPoDetailModal(data.data);
-                    }
-                } else {
-                    notifyToast(data.message || 'Lỗi từ chối đơn', 'error');
-                }
-            } catch (e) {
-                notifyToast('Lỗi kết nối máy chủ', 'error');
-            }
+            openPoActionModal({
+                id,
+                poNo: poNo || currentViewingPo?.po_no || `#${id}`,
+                fromDetail: false,
+                url: `/api/v1/inventory/purchase-orders/${id}/reject`,
+                title: 'Từ chối / Trả lại đơn chỉnh sửa',
+                desc: 'Đơn hàng sẽ quay về trạng thái Bản nháp kèm lý do để người lập chỉnh sửa và gửi duyệt lại.',
+                showNote: true,
+                requireNote: true,
+                noteLabel: 'Lý do từ chối / yêu cầu chỉnh sửa',
+                notePlaceholder: 'Nhập rõ nội dung cần chỉnh sửa (tối thiểu 5 ký tự)...',
+                confirmText: 'Trả lại chỉnh sửa',
+                tone: 'amber',
+                successMessage: 'Đã từ chối đơn hàng và chuyển về bản nháp',
+                toastType: 'info',
+            });
         }
 
         function rejectPoFromDetail(id) {
@@ -1401,31 +1669,23 @@
             rejectPo(id, note, true);
         }
 
-        async function cancelPo(id, fromDetail = false) {
-            const note = prompt('Nhập lý do hủy đơn hàng (có thể để trống):');
-            if (note === null) return;
-            try {
-                const res = await fetch(`/api/v1/inventory/purchase-orders/${id}/cancel`, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'X-CSRF-TOKEN': '{{ csrf_token() }}'
-                    },
-                    body: JSON.stringify({ note: note.trim() || null })
-                });
-                const data = await res.json();
-                if (res.ok) {
-                    notifyToast('Đã hủy đơn hàng', 'info');
-                    loadPurchaseOrders(currentPoPage);
-                    if ((fromDetail || isDetailModalOpenFor(id)) && data.data) {
-                        renderPoDetailModal(data.data);
-                    }
-                } else {
-                    notifyToast(data.message || 'Không thể hủy đơn', 'error');
-                }
-            } catch (e) {
-                notifyToast('Lỗi kết nối máy chủ', 'error');
-            }
+        function cancelPo(id, fromDetail = false, poNo = '') {
+            openPoActionModal({
+                id,
+                poNo: poNo || currentViewingPo?.po_no || `#${id}`,
+                fromDetail,
+                url: `/api/v1/inventory/purchase-orders/${id}/cancel`,
+                title: 'Hủy đơn nhập hàng',
+                desc: 'Đơn hàng bị hủy sẽ dừng toàn bộ quy trình duyệt và không thể nhập kho. Lý do hủy sẽ được lưu vào nhật ký kiểm soát.',
+                showNote: true,
+                requireNote: true,
+                noteLabel: 'Lý do hủy đơn',
+                notePlaceholder: 'Ví dụ: NCC hết hàng đột xuất, lập nhầm chi nhánh...',
+                confirmText: 'Xác nhận hủy đơn',
+                tone: 'rose',
+                successMessage: 'Đã hủy đơn hàng',
+                toastType: 'info',
+            });
         }
 
         // 6. NHẬN HÀNG VÀO KHO (GOODS RECEIPT)

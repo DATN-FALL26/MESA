@@ -9,9 +9,11 @@ use App\Enums\ApprovalStatus;
 use App\Enums\ApprovalType;
 use App\Enums\MovementType;
 use App\Enums\PurchaseOrderStatus;
+use App\Helpers\ConstantHelper;
 use App\Models\ApprovalRequest;
 use App\Models\AuditLog;
 use App\Models\PurchaseOrder;
+use App\Models\User;
 use App\Models\Warehouse;
 use App\Repositories\Contracts\PurchaseOrderRepositoryInterface;
 use Illuminate\Support\Facades\DB;
@@ -179,6 +181,16 @@ class PurchaseOrderService
             throw ValidationException::withMessages([
                 'status' => 'Chỉ có thể phê duyệt đơn nhập hàng đang ở trạng thái Chờ duyệt.',
             ]);
+        }
+
+        // Nguyên tắc Maker–Checker: người lập đơn không tự phê duyệt đơn của mình (ngoại lệ cho Admin hệ thống)
+        if ((int) $po->created_by === $approverId) {
+            $approver = User::query()->find($approverId);
+            if ($approver !== null && ! $approver->hasRole(ConstantHelper::ROLE_ADMIN)) {
+                throw ValidationException::withMessages([
+                    'approver' => 'Người lập đơn không được tự phê duyệt đơn nhập hàng của chính mình (nguyên tắc kiểm soát chéo Maker–Checker).',
+                ]);
+            }
         }
 
         return DB::transaction(function () use ($po, $approverId, $note): PurchaseOrder {

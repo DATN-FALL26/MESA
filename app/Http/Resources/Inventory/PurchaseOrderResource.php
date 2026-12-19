@@ -43,6 +43,7 @@ class PurchaseOrderResource extends JsonResource
             'total_loss_qty' => $this->items ? (float) $this->items->sum(fn ($i) => (float) ($i->loss_qty ?? 0)) : 0.0,
             'total_net_received_qty' => $this->items ? (float) $this->items->sum(fn ($i) => (float) ($i->net_received_qty ?? max(0, (float) $i->received_qty - (float) ($i->loss_qty ?? 0)))) : 0.0,
             'total_loss_value' => $this->items ? (float) round($this->items->sum(fn ($i) => (float) ($i->loss_qty ?? 0) * (float) $i->unit_price), 2) : 0.0,
+            'created_by' => $this->created_by,
             'creator_name' => $this->creator?->full_name ?? $this->creator?->name,
             'approver_name' => $this->approver?->full_name ?? $this->approver?->name,
             'approved_at' => $this->approved_at?->toIso8601String(),
@@ -54,6 +55,8 @@ class PurchaseOrderResource extends JsonResource
             'items_count' => $this->items_count ?? $this->items?->count(),
             'items' => PurchaseOrderItemResource::collection($this->whenLoaded('items')),
             'approval_request' => $this->when($hasDetailProcess, fn () => $processData['approval_request'] ?? null),
+            'approval_round' => $this->when($hasDetailProcess, fn () => $processData['approval_round'] ?? 0),
+            'qc_alert' => $this->when($hasDetailProcess, fn () => $processData['qc_alert'] ?? null),
             'process_steps' => $this->when($hasDetailProcess, fn () => $processData['process_steps'] ?? []),
             'process_timeline' => $this->when($hasDetailProcess, fn () => $processData['process_timeline'] ?? []),
             'stock_batches' => $this->whenLoaded('stockBatches', fn () => $this->stockBatches->map(fn ($batch) => [
