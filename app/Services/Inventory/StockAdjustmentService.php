@@ -24,6 +24,7 @@ class StockAdjustmentService
     public function __construct(
         protected StockAdjustmentRepositoryInterface $adjustmentRepository,
         protected StockLedgerService $stockLedger,
+        protected StockBatchService $batchService,
     ) {}
 
     /**
@@ -158,6 +159,10 @@ class StockAdjustmentService
             $items = $adjustment->items()->get();
 
             // Cân đối sổ cái cho từng dòng có chênh lệch giữa thực tế và sổ sách
+            $avgCosts = StockLevel::where('warehouse_id', $adjustment->warehouse_id)
+                ->whereIn('ingredient_id', $items->pluck('ingredient_id'))
+                ->pluck('avg_cost', 'ingredient_id');
+
             foreach ($items as $item) {
                 $systemQty = (float) $item->system_qty;
                 $actualQty = (float) $item->actual_qty;
@@ -167,13 +172,14 @@ class StockAdjustmentService
                     $movementType = $adjustment->reason === AdjustmentReason::WASTE
                         ? MovementType::WASTE
                         : MovementType::ADJUST;
+                    $unitCost = (float) ($avgCosts[$item->ingredient_id] ?? 0.0);
 
                     $dto = new StockMovementDTO(
                         warehouseId: (int) $adjustment->warehouse_id,
                         ingredientId: (int) $item->ingredient_id,
                         movementType: $movementType,
                         quantity: $difference, // Nếu thiếu ghi âm, thừa ghi dương
-                        unitCost: null,
+                        unitCost: $unitCost > 0 ? $unitCost : null,
                         refType: 'stock_adjustment',
                         refId: $adjustment->id,
                         idempotencyKey: "adj_{$adjustment->id}_ing_{$item->ingredient_id}",
@@ -182,6 +188,12 @@ class StockAdjustmentService
                     );
 
                     $this->stockLedger->recordMovement($dto);
+
+                    if ($difference < 0) {
+                        $this->batchService->deductFefo((int) $adjustment->warehouse_id, (int) $item->ingredient_id, abs($difference));
+                    } else {
+                        $this->batchService->restoreFefo((int) $adjustment->warehouse_id, (int) $item->ingredient_id, $difference);
+                    }
                 }
             }
 
@@ -256,6 +268,7 @@ class StockAdjustmentService
                 ->first();
 
             $currentQty = $stockLevel ? (float) $stockLevel->quantity : 0.0;
+            $unitCost = $stockLevel ? (float) $stockLevel->avg_cost : 0.0;
             $newActualQty = max(0.0, $currentQty - $quantity);
 
             // Tạo phiếu kiểm kê lý do WASTE ở trạng thái APPROVED
@@ -279,13 +292,13 @@ class StockAdjustmentService
                 ]
             );
 
-            // Ghi nhận dòng biến động xuất hủy
+            // Ghi nhận dòng biến động xuất hủy kèm giá vốn bình quân tại thời điểm hủy
             $dto = new StockMovementDTO(
                 warehouseId: $warehouseId,
                 ingredientId: $ingredientId,
                 movementType: MovementType::WASTE,
                 quantity: -$quantity, // Trừ kho
-                unitCost: null,
+                unitCost: $unitCost > 0 ? $unitCost : null,
                 refType: 'stock_adjustment',
                 refId: $adjustment->id,
                 idempotencyKey: "direct_waste_{$adjustment->id}_ing_{$ingredientId}",
@@ -294,6 +307,7 @@ class StockAdjustmentService
             );
 
             $this->stockLedger->recordMovement($dto);
+            $this->batchService->deductFefo($warehouseId, $ingredientId, $quantity);
 
             return $adjustment;
         });

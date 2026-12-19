@@ -131,7 +131,9 @@ class EloquentStockBatchRepository implements StockBatchRepositoryInterface
     public function updateQuantity(StockBatch $batch, float $newQuantity): StockBatch
     {
         $newQuantity = max(0, $newQuantity);
-        $status = $newQuantity <= 0 ? StockBatchStatus::DEPLETED : $batch->status;
+        $status = $newQuantity <= 0
+            ? StockBatchStatus::DEPLETED
+            : ($batch->status === StockBatchStatus::DEPLETED ? StockBatchStatus::ACTIVE : $batch->status);
 
         $batch->update([
             'current_quantity' => $newQuantity,
