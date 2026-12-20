@@ -115,6 +115,9 @@ Route::prefix('v1/inventory')->middleware(['web', 'auth'])->group(function () {
     Route::get('/suppliers', [SupplierController::class, 'index'])
         ->middleware('permission:inventory.view')
         ->name('api.inventory.suppliers.index');
+    Route::get('/suppliers/{supplier}/active-contract', [SupplierController::class, 'activeContract'])
+        ->middleware('permission:inventory.view')
+        ->name('api.inventory.suppliers.active-contract');
     Route::post('/suppliers', [SupplierController::class, 'store'])
         ->middleware('permission:supplier.manage')
         ->name('api.inventory.suppliers.store');

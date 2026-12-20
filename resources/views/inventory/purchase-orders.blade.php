@@ -210,13 +210,13 @@
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div>
                         <label class="block text-xs font-semibold text-slate-700 mb-1">Nhà cung cấp <span class="text-rose-500">*</span></label>
-                        <select id="po-supplier-id" required class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 focus:outline-none focus:border-indigo-600">
+                        <select id="po-supplier-id" required onchange="refreshPoContract()" class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 focus:outline-none focus:border-indigo-600">
                             <option value="">-- Chọn nhà cung cấp --</option>
                         </select>
                     </div>
                     <div>
                         <label class="block text-xs font-semibold text-slate-700 mb-1">Cơ sở / Chi nhánh <span class="text-rose-500">*</span></label>
-                        <select id="po-branch-id" required onchange="onPoCreateBranchChange()" class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 focus:outline-none focus:border-indigo-600">
+                        <select id="po-branch-id" required onchange="onPoCreateBranchChange(); refreshPoContract()" class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 focus:outline-none focus:border-indigo-600">
                             <option value="">-- Chọn chi nhánh --</option>
                             @if (isset($branches))
                                 @foreach ($branches as $b)
@@ -842,6 +842,7 @@
                 document.getElementById('po-branch-id').value = serverBranches[0].id;
                 onPoCreateBranchChange();
             }
+            poContract = null;
             addPoItemRow(); // Thêm sẵn 1 dòng
             updateCreateTotalDisplay();
             document.getElementById('modal-create-po').classList.remove('hidden');
@@ -863,7 +864,7 @@
             row.className = 'hover:bg-slate-50/50';
             row.innerHTML = `
                 <td class="py-2 px-3">
-                    <select required class="po-item-ingredient w-full px-2 py-1.5 text-xs rounded border border-slate-300 focus:outline-none focus:border-indigo-600">
+                    <select required onchange="applyContractPrice(this.closest('tr'))" class="po-item-ingredient w-full px-2 py-1.5 text-xs rounded border border-slate-300 focus:outline-none focus:border-indigo-600">
                         <option value="">-- Chọn nguyên liệu --</option>
                         ${ingOptions}
                     </select>
@@ -872,10 +873,10 @@
                     <input type="number" step="0.01" min="0.01" required value="1" oninput="calculateRowTotal(this)" class="po-item-qty w-full px-2 py-1.5 text-xs text-right rounded border border-slate-300 focus:outline-none focus:border-indigo-600">
                 </td>
                 <td class="py-2 px-3">
-                    <input type="number" step="1000" min="0" required value="50000" oninput="calculateRowTotal(this)" class="po-item-price w-full px-2 py-1.5 text-xs text-right rounded border border-slate-300 focus:outline-none focus:border-indigo-600">
+                    <input type="number" step="1000" min="0" required value="0" oninput="calculateRowTotal(this)" class="po-item-price w-full px-2 py-1.5 text-xs text-right rounded border border-slate-300 focus:outline-none focus:border-indigo-600">
                 </td>
                 <td class="py-2 px-3 text-right font-medium text-slate-800 po-item-subtotal">
-                    50,000 đ
+                    0 đ
                 </td>
                 <td class="py-2 px-2 text-center">
                     <button type="button" onclick="removePoItemRow(this)" class="text-slate-400 hover:text-rose-600 p-1">
@@ -888,6 +889,47 @@
 
             tbody.appendChild(row);
             updateCreateTotalDisplay();
+        }
+
+        let poContract = null; // hợp đồng NCC đang hiệu lực: {id, contract_no, items:[{ingredient_id, unit_price}]}
+
+        async function refreshPoContract() {
+            const supplierId = document.getElementById('po-supplier-id').value;
+            const branchId = document.getElementById('po-branch-id').value;
+            poContract = null;
+            if (supplierId) {
+                try {
+                    const qs = branchId ? `?branch_id=${branchId}` : '';
+                    const res = await fetch(`/api/v1/inventory/suppliers/${supplierId}/active-contract${qs}`);
+                    if (res.ok) poContract = (await res.json()).data;
+                } catch (e) { console.error(e); }
+            }
+            document.querySelectorAll('#po-items-table-body tr').forEach(applyContractPrice);
+        }
+
+        function applyContractPrice(tr) {
+            const priceInput = tr.querySelector('.po-item-price');
+            const ingId = parseInt(tr.querySelector('.po-item-ingredient').value);
+            let hint = tr.querySelector('.po-contract-hint');
+            if (!hint) {
+                priceInput.parentElement.classList.add('relative');
+                hint = document.createElement('span');
+                hint.className = 'po-contract-hint absolute left-4 top-1/2 -translate-y-1/2 text-[10px] whitespace-nowrap pointer-events-none';
+                priceInput.after(hint);
+            }
+            const item = poContract && ingId ? poContract.items.find(i => i.ingredient_id === ingId) : null;
+            hint.classList.remove('text-emerald-700', 'text-slate-400');
+            if (item) {
+                priceInput.value = item.unit_price;
+                hint.textContent = 'Giá HĐ';
+                hint.classList.add('text-emerald-700');
+                hint.title = `Hợp đồng ${poContract.contract_no}`;
+            } else {
+                hint.textContent = poContract && ingId ? 'Ngoài HĐ' : '';
+                hint.classList.add('text-slate-400');
+                hint.title = poContract && ingId ? `Không có trong hợp đồng ${poContract.contract_no}` : '';
+            }
+            calculateRowTotal(priceInput);
         }
 
         function removePoItemRow(btn) {
@@ -971,6 +1013,7 @@
                         branch_id: parseInt(branchId),
                         warehouse_id: parseInt(warehouseId),
                         supplier_id: parseInt(supplierId),
+                        supplier_contract_id: poContract ? poContract.id : null,
                         note: note,
                         items: items
                     })
