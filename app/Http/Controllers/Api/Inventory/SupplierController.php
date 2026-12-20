@@ -44,6 +44,27 @@ class SupplierController extends Controller
     }
 
     /**
+     * Hợp đồng đang hiệu lực của NCC (theo chi nhánh) kèm giá cam kết, dùng để điền đơn giá khi lập PO.
+     */
+    public function activeContract(Request $request, Supplier $supplier): JsonResponse
+    {
+        $branchId = $request->filled('branch_id') ? (int) $request->input('branch_id') : null;
+        $contract = $supplier->activeContract($branchId);
+
+        if ($contract === null) {
+            return response()->json(['data' => null]);
+        }
+
+        return response()->json(['data' => [
+            'id' => $contract->id,
+            'contract_no' => $contract->contract_no,
+            'items' => $contract->items()->get(['ingredient_id', 'unit_price'])
+                ->map(fn ($i) => ['ingredient_id' => (int) $i->ingredient_id, 'unit_price' => (float) $i->unit_price])
+                ->values(),
+        ]]);
+    }
+
+    /**
      * Thêm mới nhà cung cấp.
      */
     public function store(StoreSupplierRequest $request): JsonResponse
