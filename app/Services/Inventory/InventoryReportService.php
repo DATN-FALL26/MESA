@@ -545,7 +545,7 @@ class InventoryReportService
                 return [
                     'wh' => $r->wh_name, 'name' => $r->name, 'uom' => $r->base_uom,
                     'open' => (float) $r->open_q, 'in' => (float) $r->in_q, 'ret' => (float) $r->ret_q,
-                    'sale' => (float) $r->sale_q, 'waste' => (float) $r->waste_q, 'adj' => (float) $r->adj_q,
+                    'sale' => abs((float) $r->sale_q), 'waste' => abs((float) $r->waste_q), 'adj' => (float) $r->adj_q,
                     'close' => (float) $r->close_q, 'close_v' => (float) $r->close_v,
                     'check' => $isToday ? ($ok ? 'Khớp' : 'Lệch '.$this->num($diff, 2)) : '—', 'check_tone' => $isToday ? ($ok ? 'ok' : 'bad') : 'info',
                 ];
