@@ -97,6 +97,13 @@
                         </p>
                     @endunless
 
+                    @if ($bankQr && config('payment.provider') === 'sepay')
+                        <p class="rounded-xl bg-emerald-50 px-4 py-3 text-xs text-emerald-800 ring-1 ring-emerald-200">
+                            Tự động xác nhận: khách chuyển khoản đúng nội dung thì màn hình tự chuyển sang "Đã thanh toán".
+                            Chỉ bấm "Đã nhận tiền" khi đã thấy tiền vào mà màn hình chưa tự chuyển.
+                        </p>
+                    @endif
+
                     <form method="POST" action="{{ route('payments.qr.confirm', $payment) }}">
                         @csrf
                         <button type="submit" id="qr-confirm" class="w-full rounded-xl bg-red-800 px-4 py-3 text-sm font-semibold text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50">Đã nhận tiền</button>
@@ -165,6 +172,28 @@
 
                 const timer = setInterval(tick, 1000);
                 tick();
+            })();
+        </script>
+    @endif
+
+    @if ($isPending)
+        {{-- Hỏi trạng thái giao dịch: SePay xác nhận (webhook) xong thì tự chuyển trang, nhân viên không phải bấm. --}}
+        <script>
+            (() => {
+                const url = @json(route('payments.qr.status', $payment));
+                const poll = setInterval(async () => {
+                    try {
+                        const response = await fetch(url, { headers: { Accept: 'application/json' } });
+                        if (!response.ok) return;
+                        const data = await response.json();
+                        if (data.status === 'success' && data.redirect) {
+                            clearInterval(poll);
+                            window.location.href = data.redirect;
+                        }
+                    } catch (error) {
+                        // Mất mạng tạm thời: lần sau hỏi lại.
+                    }
+                }, 4000);
             })();
         </script>
     @endif

@@ -232,3 +232,8 @@ Route::prefix('v1/inventory')->middleware(['web', 'auth'])->group(function () {
         Route::post('/waste', [StockAdjustmentController::class, 'waste'])->name('api.inventory.waste.record');
     });
 });
+
+// MOD04 – SePay báo tiền chuyển khoản vào tài khoản (webhook). Không cần đăng nhập: xác thực bằng API Key trong header.
+Route::post('/payments/webhook/sepay', \App\Http\Controllers\Payment\SepayWebhookController::class)
+    ->middleware('throttle:120,1')
+    ->name('api.payments.webhook.sepay');

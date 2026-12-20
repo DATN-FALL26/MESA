@@ -162,8 +162,9 @@ class PaymentTest extends TestCase
             ->get(route('payments.qr', $payment))
             ->assertOk()
             ->assertSee('Đang chờ thanh toán')
-            ->assertSee('MESA B05')
+            ->assertSee('MESA'.$payment->id.' B05')
             ->assertSee('Hết hạn sau');
+        $this->assertSame('MESA'.$payment->id.' B05', $payment->gateway_payload['transfer_note']);
 
         $this->actingAs($this->waiter)
             ->post(route('payments.qr.confirm', $payment))

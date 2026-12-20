@@ -31,6 +31,11 @@ class OrderPaymentService
     public const QR_EXPIRES_MINUTES = 5;
 
     /**
+     * Tiền tố mã thanh toán trong nội dung chuyển khoản; khai báo giống hệt ở mục cấu hình mã thanh toán của SePay.
+     */
+    public const PAYMENT_CODE_PREFIX = 'MESA';
+
+    /**
      * Món tính tiền (đã gửi bếp, chưa hủy), tổng tiền, đã trả và còn phải trả của order.
      * Chỉ tính theo số lượng đã gửi bếp: phục vụ bấm +/− mà chưa "Cập nhật bếp" thì chưa tính tiền phần thay đổi.
      * Mỗi món có thêm payable_quantity / payable_total (số lượng và thành tiền được tính).
@@ -118,17 +123,121 @@ class OrderPaymentService
                 $this->markFailed($pending, $this->isExpired($pending) ? 'expired' : 'Số tiền thay đổi, tạo mã mới');
             }
 
-            return Payment::query()->create([
+            $payment = Payment::query()->create([
                 'branch_id' => $order->branch_id,
                 'order_id' => $order->getKey(),
                 'method' => PaymentMethod::QR,
                 'amount' => $remaining,
                 'status' => PaymentStatus::PENDING,
                 'gateway_payload' => [
-                    'transfer_note' => $transferNote,
                     'expires_at' => now()->addMinutes(self::QR_EXPIRES_MINUTES)->toIso8601String(),
                 ],
             ]);
+
+            // Nội dung chuyển khoản bắt đầu bằng mã thanh toán MESA<mã giao dịch> (liền, không dấu cách)
+            // để SePay tách được mã và báo về webhook; phần sau là bàn / mang về cho nhân viên dễ đối chiếu.
+            $payment->update([
+                'gateway_payload' => array_merge($payment->gateway_payload ?? [], [
+                    'transfer_note' => VietQrPayload::cleanNote(self::paymentCode($payment).' '.$transferNote),
+                ]),
+            ]);
+
+            return $payment;
+        });
+    }
+
+    /**
+     * Mã thanh toán in trong nội dung chuyển khoản, ví dụ MESA123.
+     */
+    public static function paymentCode(Payment $payment): string
+    {
+        return self::PAYMENT_CODE_PREFIX.$payment->getKey();
+    }
+
+    /**
+     * SePay báo có tiền chuyển vào tài khoản cho giao dịch QR $paymentId.
+     * Trả về kết quả xử lý để ghi log: paid | duplicate | not_found | amount_mismatch | needs_review.
+     *
+     * - Chống ghi trùng: mỗi giao dịch SePay chỉ được ghi một lần (gateway_txn_id là unique).
+     * - Số tiền phải đúng bằng số tiền của giao dịch QR, lệch thì để nhân viên kiểm tra tay.
+     * - Khách trả sau khi mã đã hết hạn: tiền đã vào tài khoản nên vẫn ghi nhận nếu order còn thiếu đúng số đó.
+     *
+     * @param  array<string, mixed>  $webhook
+     */
+    public function confirmFromSepay(int $paymentId, int $transferAmount, string $gatewayTxnId, array $webhook): string
+    {
+        if (Payment::query()->where('gateway_txn_id', $gatewayTxnId)->exists()) {
+            return 'duplicate';
+        }
+
+        return DB::transaction(function () use ($paymentId, $transferAmount, $gatewayTxnId, $webhook): string {
+            $payment = Payment::query()
+                ->whereKey($paymentId)
+                ->where('method', PaymentMethod::QR)
+                ->lockForUpdate()
+                ->first();
+
+            if ($payment === null) {
+                return 'not_found';
+            }
+
+            Order::query()->lockForUpdate()->findOrFail($payment->order_id);
+            $remaining = $this->summary($payment->order)['remaining'];
+            $sepay = array_intersect_key($webhook, array_flip([
+                'id', 'gateway', 'transactionDate', 'accountNumber', 'code', 'content', 'transferAmount', 'referenceCode',
+            ]));
+
+            // Nhân viên đã bấm "Đã nhận tiền" trước khi webhook tới: đây chính là khoản tiền đó, gắn mã giao dịch ngân hàng vào.
+            if ($payment->status === PaymentStatus::SUCCESS
+                && str_starts_with((string) $payment->gateway_txn_id, 'MOCK-')
+                && $transferAmount === (int) $payment->amount) {
+                $payment->update([
+                    'gateway_txn_id' => $gatewayTxnId,
+                    'gateway_payload' => array_merge($payment->gateway_payload ?? [], ['provider' => 'sepay', 'sepay' => $sepay]),
+                ]);
+
+                return 'duplicate';
+            }
+
+            $problem = match (true) {
+                $payment->status === PaymentStatus::SUCCESS => 'Giao dịch đã được xác nhận trước đó, khách chuyển thêm một lần',
+                $transferAmount !== (int) $payment->amount => 'Số tiền chuyển khoản không khớp với mã QR',
+                $remaining !== (int) $payment->amount => 'Order không còn thiếu đúng số tiền này (đã thu bằng cách khác)',
+                default => null,
+            };
+
+            if ($problem !== null) {
+                // Tiền đã vào tài khoản nhưng không tự ghi nhận được: lưu lại để quản lý đối soát / hoàn tiền.
+                $payment->update([
+                    'gateway_payload' => array_merge($payment->gateway_payload ?? [], [
+                        'needs_review' => $problem,
+                        'sepay_unmatched' => [...($payment->gateway_payload['sepay_unmatched'] ?? []), $sepay],
+                    ]),
+                ]);
+
+                return $transferAmount !== (int) $payment->amount ? 'amount_mismatch' : 'needs_review';
+            }
+
+            $payload = $payment->gateway_payload ?? [];
+            unset($payload['failure_reason'], $payload['failed_at']);
+
+            $payment->update([
+                'status' => PaymentStatus::SUCCESS,
+                'gateway_txn_id' => $gatewayTxnId,
+                'gateway_payload' => array_merge($payload, ['provider' => 'sepay', 'sepay' => $sepay]),
+                'confirmed_by' => null,
+                'paid_at' => now(),
+            ]);
+
+            // Đã trả đủ: mã QR khác còn đang chờ của order này không dùng nữa.
+            $payment->order->payments()
+                ->whereKeyNot($payment->getKey())
+                ->where('method', PaymentMethod::QR)
+                ->where('status', PaymentStatus::PENDING)
+                ->get()
+                ->each(fn (Payment $other) => $this->markFailed($other, 'Order đã được thanh toán qua giao dịch khác'));
+
+            return 'paid';
         });
     }
 
