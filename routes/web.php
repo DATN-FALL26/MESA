@@ -316,6 +316,7 @@ Route::middleware('auth')->prefix('payments')->name('payments.')->group(function
         Route::get('/orders/{order}/cash', [PaymentController::class, 'cash'])->name('cash');
         Route::post('/orders/{order}/cash', [PaymentController::class, 'payCash'])->name('cash.pay');
         Route::get('/{payment}/qr', [PaymentController::class, 'qr'])->name('qr');
+        Route::get('/{payment}/qr/status', [PaymentController::class, 'qrStatus'])->name('qr.status');
         Route::post('/{payment}/qr/confirm', [PaymentController::class, 'confirmQr'])->name('qr.confirm');
         Route::post('/{payment}/qr/fail', [PaymentController::class, 'failQr'])->name('qr.fail');
         Route::post('/{payment}/qr/cancel', [PaymentController::class, 'cancelQr'])->name('qr.cancel');

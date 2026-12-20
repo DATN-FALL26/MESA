@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Payment;
 
+use App\Enums\OrderChannel;
 use App\Enums\PaymentMethod;
+use App\Enums\PaymentStatus;
 use App\Helpers\ConstantHelper;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Kitchen\Concerns\ResolvesBranchScope;
@@ -14,8 +16,8 @@ use App\Models\Payment;
 use App\Services\Order\TakeawayCompletion;
 use App\Services\Payment\OrderPaymentService;
 use App\Services\Payment\VietQrPayload;
-use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\Rule;
@@ -117,7 +119,7 @@ class PaymentController extends Controller
      */
     private function afterFullPayment(Order $order): RedirectResponse
     {
-        $isTakeaway = $order->session_id === null && $order->channel === \App\Enums\OrderChannel::TAKEAWAY;
+        $isTakeaway = $order->session_id === null && $order->channel === OrderChannel::TAKEAWAY;
 
         return $isTakeaway
             ? redirect()->route('orders.takeaway.slip', ['orderId' => $order->getKey(), 'auto' => 1])
@@ -167,6 +169,34 @@ class PaymentController extends Controller
         ));
     }
 
+    /**
+     * Màn QR hỏi trạng thái mỗi vài giây: SePay xác nhận xong (webhook) thì màn tự chuyển trang.
+     */
+    public function qrStatus(Request $request, Payment $payment): JsonResponse
+    {
+        $this->authorizeOrder($request, $payment->order, ConstantHelper::PERM_PAYMENT_REQUEST);
+
+        $paid = $payment->status === PaymentStatus::SUCCESS;
+        $message = null;
+
+        if ($paid) {
+            $message = sprintf(
+                'Thanh toán thành công %sđ qua chuyển khoản%s.',
+                number_format((int) $payment->amount, 0, ',', '.'),
+                $payment->confirmed_by === null ? ' (SePay tự xác nhận)' : '',
+            );
+            // Trang chuyển tới hiện thông báo thành công giống khi nhân viên bấm "Đã nhận tiền".
+            $request->session()->flash('success', $message);
+        }
+
+        return response()->json([
+            'status' => $payment->status->value,
+            'label' => OrderPaymentService::statusLabel($payment),
+            'message' => $message,
+            'redirect' => $paid ? $this->afterFullPayment($payment->order)->getTargetUrl() : null,
+        ]);
+    }
+
     public function failQr(Request $request, Payment $payment): RedirectResponse
     {
         $this->authorizeOrder($request, $payment->order, ConstantHelper::PERM_PAYMENT_REQUEST);
@@ -180,7 +210,7 @@ class PaymentController extends Controller
     {
         $this->authorizeOrder($request, $payment->order, ConstantHelper::PERM_PAYMENT_REQUEST);
 
-        if ($payment->status !== \App\Enums\PaymentStatus::PENDING) {
+        if ($payment->status !== PaymentStatus::PENDING) {
             return response()->json([
                 'success' => false,
                 'message' => 'Chỉ có thể hủy giao dịch QR đang chờ.',
@@ -217,6 +247,10 @@ class PaymentController extends Controller
         $this->abortUnlessBranchAccessible($this->accessibleBranchIds($request->user(), $permission), (int) $order->branch_id);
     }
 
+    /**
+     * Phần sau mã thanh toán trong nội dung chuyển khoản: bàn (hoặc MANG VE) để nhân viên dễ đối chiếu.
+     * Mã thanh toán MESA<mã giao dịch> do OrderPaymentService::startQr thêm vào đầu.
+     */
     private function transferNote(Order $order): string
     {
         $tableCodes = $order->session?->sessionTables
@@ -224,7 +258,7 @@ class PaymentController extends Controller
             ->filter()
             ->join(' ');
 
-        return VietQrPayload::cleanNote('MESA '.$tableCodes.' '.str_pad((string) $order->getKey(), 4, '0', STR_PAD_LEFT));
+        return VietQrPayload::cleanNote(filled($tableCodes) ? $tableCodes : 'MANG VE');
     }
 
     private function placeLabel(Order $order): string
