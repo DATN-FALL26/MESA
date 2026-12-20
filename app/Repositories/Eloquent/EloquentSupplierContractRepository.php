@@ -19,7 +19,7 @@ class EloquentSupplierContractRepository implements SupplierContractRepositoryIn
     public function paginate(array $filters = [], int $perPage = 15): LengthAwarePaginator
     {
         $query = SupplierContract::query()
-            ->with(['supplier:id,name,contact,phone', 'branch:id,name', 'creator:id,name', 'approver:id,name'])
+            ->with(['supplier:id,name,contact,phone', 'branch:id,name', 'creator:id,full_name', 'approver:id,full_name'])
             ->withCount(['items', 'purchaseOrders']);
 
         if (! empty($filters['search'])) {
@@ -71,8 +71,8 @@ class EloquentSupplierContractRepository implements SupplierContractRepositoryIn
             ->with([
                 'supplier:id,name,contact,phone,address,is_active',
                 'branch:id,name',
-                'creator:id,name',
-                'approver:id,name',
+                'creator:id,full_name',
+                'approver:id,full_name',
                 'items.ingredient:id,sku,name,base_uom,is_active',
                 'purchaseOrders' => function ($query) {
                     $query->with(['items.ingredient:id,name,base_uom', 'warehouse:id,name'])
