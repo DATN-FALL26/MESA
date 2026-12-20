@@ -13,6 +13,8 @@ use App\Helpers\ConstantHelper;
 use App\Models\ApprovalRequest;
 use App\Models\AuditLog;
 use App\Models\PurchaseOrder;
+use App\Models\Supplier;
+use App\Models\SupplierContract;
 use App\Models\User;
 use App\Models\Warehouse;
 use App\Repositories\Contracts\PurchaseOrderRepositoryInterface;
@@ -25,6 +27,7 @@ class PurchaseOrderService
         protected PurchaseOrderRepositoryInterface $poRepository,
         protected StockLedgerService $stockLedger,
         protected StockBatchService $batchService,
+        protected SupplierContractService $contractService,
     ) {}
 
     /**
@@ -45,6 +48,18 @@ class PurchaseOrderService
         $data['created_by'] = $userId;
         $data['status'] = PurchaseOrderStatus::DRAFT;
         $data['source'] = $data['source'] ?? \App\Enums\PurchaseOrderSource::MANUAL;
+
+        [$resolvedContractId, $resolvedSupplierId, $normalizedItems] = $this->applySupplierContract(
+            supplierId: isset($data['supplier_id']) ? (int) $data['supplier_id'] : null,
+            contractId: isset($data['supplier_contract_id']) ? (int) $data['supplier_contract_id'] : null,
+            branchId: (int) $data['branch_id'],
+            items: $items,
+        );
+        $data['supplier_contract_id'] = $resolvedContractId;
+        if ($resolvedSupplierId !== null) {
+            $data['supplier_id'] = $resolvedSupplierId;
+        }
+        $items = $normalizedItems;
 
         return DB::transaction(function () use ($data, $items, $userId): PurchaseOrder {
             $po = $this->poRepository->create($data, $items);
@@ -88,6 +103,41 @@ class PurchaseOrderService
             throw ValidationException::withMessages([
                 'warehouse_id' => 'Kho nhận hàng phải thuộc chi nhánh của phiếu nhập.',
             ]);
+        }
+
+        $supplierId = array_key_exists('supplier_id', $data)
+            ? ($data['supplier_id'] !== null ? (int) $data['supplier_id'] : null)
+            : ($po->supplier_id !== null ? (int) $po->supplier_id : null);
+
+        $contractId = array_key_exists('supplier_contract_id', $data)
+            ? ($data['supplier_contract_id'] !== null ? (int) $data['supplier_contract_id'] : null)
+            : ($po->supplier_contract_id !== null ? (int) $po->supplier_contract_id : null);
+
+        // Nếu đổi NCC mà không truyền contract_id mới thì tự động tìm lại hợp đồng hiệu lực của NCC mới
+        if (array_key_exists('supplier_id', $data)
+            && ! array_key_exists('supplier_contract_id', $data)
+            && $supplierId !== ($po->supplier_id !== null ? (int) $po->supplier_id : null)) {
+            $contractId = null;
+        }
+
+        $itemsForCheck = $items ?? $po->items()->get()->map(fn ($item) => [
+            'ingredient_id' => (int) $item->ingredient_id,
+            'quantity' => (float) $item->quantity,
+            'unit_price' => (float) $item->unit_price,
+        ])->all();
+
+        [$resolvedContractId, $resolvedSupplierId, $normalizedItems] = $this->applySupplierContract(
+            supplierId: $supplierId,
+            contractId: $contractId,
+            branchId: (int) $po->branch_id,
+            items: $itemsForCheck,
+        );
+        $data['supplier_contract_id'] = $resolvedContractId;
+        if ($resolvedSupplierId !== null) {
+            $data['supplier_id'] = $resolvedSupplierId;
+        }
+        if ($items !== null) {
+            $items = $normalizedItems;
         }
 
         return DB::transaction(function () use ($po, $data, $items, $userId): PurchaseOrder {
@@ -337,6 +387,34 @@ class PurchaseOrderService
                 }
             }
 
+            // Kiểm tra tuân thủ giá theo hợp đồng NCC (nếu PO gắn hợp đồng)
+            if ($po->supplier_contract_id !== null) {
+                $contract = SupplierContract::query()
+                    ->with('items.ingredient')
+                    ->find($po->supplier_contract_id);
+
+                if ($contract !== null) {
+                    $checkItems = [];
+                    foreach ($items as $poItem) {
+                        $ingId = (int) $poItem->ingredient_id;
+                        $receivedQty = isset($receivedMap[$ingId])
+                            ? $receivedMap[$ingId]['qty']
+                            : (float) $poItem->quantity;
+                        $unitPrice = (isset($receivedMap[$ingId]['unit_price']) && $receivedMap[$ingId]['unit_price'] !== null)
+                            ? $receivedMap[$ingId]['unit_price']
+                            : (float) $poItem->unit_price;
+
+                        $checkItems[] = [
+                            'ingredient_id' => $ingId,
+                            'quantity' => $receivedQty,
+                            'unit_price' => $unitPrice,
+                        ];
+                    }
+
+                    $this->assertContractCompliance($contract, $checkItems);
+                }
+            }
+
             $batchesCreated = 0;
             $totalReceivedAmount = 0.0;
             $totalLossQty = 0.0;
@@ -474,6 +552,94 @@ class PurchaseOrderService
 
             return $updatedPo;
         });
+    }
+
+    /**
+     * Tự động gắn hợp đồng NCC đang hiệu lực, điền đơn giá còn trống từ hợp đồng và kiểm tra trần giá.
+     *
+     * @param array<int, array<string, mixed>> $items
+     * @return array{0: ?int, 1: ?int, 2: array<int, array<string, mixed>>}
+     *
+     * @throws ValidationException
+     */
+    private function applySupplierContract(?int $supplierId, ?int $contractId, int $branchId, array $items): array
+    {
+        $contract = null;
+
+        if ($contractId !== null) {
+            $contract = SupplierContract::query()
+                ->with('items.ingredient')
+                ->findOrFail($contractId);
+
+            if ($supplierId !== null && (int) $contract->supplier_id !== $supplierId) {
+                throw ValidationException::withMessages([
+                    'supplier_contract_id' => 'Hợp đồng không thuộc nhà cung cấp đã chọn.',
+                ]);
+            }
+
+            if (! $contract->is_currently_valid) {
+                throw ValidationException::withMessages([
+                    'supplier_contract_id' => "Hợp đồng {$contract->contract_no} không còn hiệu lực hoặc chưa được kích hoạt.",
+                ]);
+            }
+
+            $supplierId = (int) $contract->supplier_id;
+        } elseif ($supplierId !== null) {
+            $contract = Supplier::query()
+                ->find($supplierId)
+                ?->activeContract($branchId);
+
+            $contract?->loadMissing('items.ingredient');
+        }
+
+        if ($contract === null) {
+            return [null, $supplierId, $items];
+        }
+
+        $contractItemsByIngredient = $contract->items->keyBy('ingredient_id');
+        foreach ($items as &$item) {
+            $missingPrice = ! array_key_exists('unit_price', $item)
+                || $item['unit_price'] === null
+                || $item['unit_price'] === '';
+
+            if (! $missingPrice) {
+                continue;
+            }
+
+            $contractItem = $contractItemsByIngredient->get((int) ($item['ingredient_id'] ?? 0));
+            if ($contractItem !== null) {
+                $item['unit_price'] = (float) $contractItem->unit_price;
+            }
+        }
+        unset($item);
+
+        $this->assertContractCompliance($contract, $items);
+
+        return [(int) $contract->id, $supplierId, $items];
+    }
+
+    /**
+     * Chặn nếu có mặt hàng vượt trần giá cam kết của hợp đồng NCC.
+     *
+     * @param array<int, array<string, mixed>> $items
+     *
+     * @throws ValidationException
+     */
+    private function assertContractCompliance(SupplierContract $contract, array $items): void
+    {
+        $compliance = $this->contractService->checkPurchaseOrderCompliance($contract, $items);
+
+        if ($compliance['compliant']) {
+            return;
+        }
+
+        $messages = [];
+        foreach ($compliance['violations'] as $violation) {
+            $key = 'items.'.$violation['index'].'.unit_price';
+            $messages[$key][] = $violation['message'];
+        }
+
+        throw ValidationException::withMessages($messages);
     }
 
     /**

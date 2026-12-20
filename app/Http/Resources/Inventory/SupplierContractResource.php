@@ -64,11 +64,11 @@ class SupplierContractResource extends JsonResource
             'purchase_orders_count' => $this->whenCounted('purchaseOrders'),
             'creator' => $this->whenLoaded('creator', fn () => $this->creator ? [
                 'id' => $this->creator->id,
-                'name' => $this->creator->name,
+                'name' => $this->creator->full_name,
             ] : null),
             'approver' => $this->whenLoaded('approver', fn () => $this->approver ? [
                 'id' => $this->approver->id,
-                'name' => $this->approver->name,
+                'name' => $this->approver->full_name,
             ] : null),
             'approved_at' => $this->approved_at?->toIso8601String(),
             'items' => $this->whenLoaded('items', fn () => $this->items->map(function ($item) {
