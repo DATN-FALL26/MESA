@@ -14,6 +14,11 @@ class ExampleTest extends TestCase
     {
         $response = $this->get('/');
 
-        $response->assertStatus(200);
+        $response->assertOk();
+        $response->assertSee('Chọn khu vực');
+        $response->assertSee('Quản trị hệ thống');
+        $response->assertSee('banner1nen.png');
+        $response->assertSee('banner2nen.png');
+        $response->assertSee('banner3nen.png');
     }
 }
